@@ -90,13 +90,13 @@ void test_standalone_preset_is_rule_legal_event_geometry(void) {
                           static_cast<int>(config.level));
     expectClose(5.00, config.targetDistanceM);
     expectClose(20.0, config.targetTimeS);
-    expectClose(1.00, config.bottleLineDistanceM);
+    expectClose(3.00, config.bottleLineDistanceM);
     expectClose(2.00, config.bottleStartDistanceM);
 
     // The run axis the announcement will use.
     const ev::RunAxisGeometry geometry = ev::runAxisGeometryFor(fields);
     expectClose(5.00, geometry.targetPointPositionM);
-    expectClose(6.00, geometry.bottleLinePositionM());
+    expectClose(8.00, geometry.bottleLinePositionM());
 }
 
 // The preset is geometry only: an off-grid or out-of-range edit is refused by the

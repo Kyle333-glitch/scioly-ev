@@ -117,6 +117,8 @@ inline ev::FirmwareVariant firmwareVariant() {
     return ev::FirmwareVariant::BenchWatchdog;
 #elif defined(EV_FIRMWARE_VARIANT) && (EV_FIRMWARE_VARIANT == 4)
     return ev::FirmwareVariant::StandaloneDiagnostic;
+#elif defined(EV_FIRMWARE_VARIANT) && (EV_FIRMWARE_VARIANT == 5)
+    return ev::FirmwareVariant::DistanceTest;
 #else
     return ev::FirmwareVariant::Unknown;
 #endif
@@ -171,12 +173,23 @@ constexpr uint32_t kEstimatorNoEdgeTimeoutMs = 100U;
 
 // The tick-to-distance scale. A rollout measurement replaces this
 // (`VERIFIED_STATE.md` #6).
-constexpr double kPlannedDistancePerEncoderTickM = 0.0001;
+//
+// Preliminary rollout, 2026-10-26: 1531.8 mm over a mean 1544.3 ticks
+// (1549, 1545, 1539). Still Provisional - three forward trials only, not the
+// protocol's five per direction - so it does not authorize motion.
+constexpr double kPlannedDistancePerEncoderTickM = 0.0009919;
 
 // The extra travel after commanding a stop, per direction. Braking-distance
 // characterization replaces these (`VERIFIED_STATE.md` #9).
-constexpr double kPlannedForwardBrakeOffsetM = 0.05;
-constexpr double kPlannedReverseBrakeOffsetM = 0.05;
+// Preliminary low-speed bench stop, 2026-10-26: 150 permille for 500 ms.
+// Repeated forward and reverse runs both settled near 3.1 cm; an earlier 9.8 cm
+// forward run did not repeat and is treated as an outlier. Both directions
+// settle opposite the commanded motion by a few millimetres, so neither has a
+// positive coast to compensate and both offsets are 0. Still Provisional and
+// low-speed only; the 3.1 cm travel is far below the speed the course needs, so
+// pack voltage and a higher-effort test come before any cruise re-measurement.
+constexpr double kPlannedForwardBrakeOffsetM = 0.0;
+constexpr double kPlannedReverseBrakeOffsetM = 0.0;
 
 // The highest effort the firmware may ever command, permille of full scale. Used
 // for BOTH the safety ceiling and the regulator's own ceiling, from this one

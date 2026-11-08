@@ -170,8 +170,9 @@ until H3's first step has demonstrated its bounded expiration and latched fault.
 
 The mechanism is the separate PlatformIO `bench` environment described in
 `SOFTWARE_ARCHITECTURE.md` section 17: `env:bench` compiles `src/bench/` and the
-bench entry point, and `env:nano_r4` (the vehicle image, and what `pio run`
-builds) does not compile either. The guarantee is in the build graph rather than
+bench entry point, and the competition image (the default `pio run` target,
+`env:nano_r4-competition`) does not compile either; the immediate image
+(`env:nano_r4`) does not either. The guarantee is in the build graph rather than
 in a macro, because a macro that is merely absent could be defined by accident,
 while a source tree the production environment does not compile cannot run. It is
 verifiable without running anything: a symbol search over the two `firmware.elf`

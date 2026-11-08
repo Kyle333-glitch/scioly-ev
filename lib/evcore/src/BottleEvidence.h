@@ -98,7 +98,7 @@ struct BottleEvidenceConfig {
     // metres: the run's datum is its Measurement Point, and a pusher that reaches
     // ahead of it would touch the bottle before the Measurement Point arrives, so
     // this is that offset, measured from the mechanism. 0 means "the Measurement
-    // Point reaching the bottle's announced position is nominal contact". The
+    // Point reaching the rule's Bottle Start Point is nominal contact". The
     // credible window around this nominal position is the plan's
     // (`RunExecutionDependencies::contactWindowToleranceM`).
     Sourced<double> contactLeadDistanceM;

@@ -63,6 +63,9 @@ void test_variant_names_cover_every_image(void) {
     TEST_ASSERT_EQUAL_STRING(
         "standalone-diag",
         ev::firmwareVariantName(ev::FirmwareVariant::StandaloneDiagnostic));
+    TEST_ASSERT_EQUAL_STRING(
+        "distance-test",
+        ev::firmwareVariantName(ev::FirmwareVariant::DistanceTest));
 }
 
 // --- Commit A vs commit B ---------------------------------------------------

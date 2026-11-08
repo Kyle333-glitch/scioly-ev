@@ -58,6 +58,11 @@ enum class FirmwareVariant : uint8_t {
     // wheels-raised test (`lib/evcore/src/StandaloneDiagnostic.h`). It is NOT
     // the competition image and must never be mistaken for it in a log.
     StandaloneDiagnostic = 4,
+    // env:distance-test, the trigger-started encoder-bounded distance
+    // diagnostic. It is not a competition run and does not bypass the
+    // competition calibration gates; it exists to measure the preliminary
+    // rollout scale (`lib/evcore/src/DistanceTest.h`).
+    DistanceTest = 5,
 };
 
 inline const char* firmwareVariantName(FirmwareVariant variant) {
@@ -72,6 +77,8 @@ inline const char* firmwareVariantName(FirmwareVariant variant) {
             return "unknown";
         case FirmwareVariant::StandaloneDiagnostic:
             return "standalone-diag";
+        case FirmwareVariant::DistanceTest:
+            return "distance-test";
     }
     return "unknown";
 }

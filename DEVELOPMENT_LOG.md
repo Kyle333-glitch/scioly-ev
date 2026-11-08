@@ -8871,3 +8871,295 @@ outstanding**; nothing here promotes a row in `VERIFIED_STATE.md`.
 supply pin is undocumented - W-04/H-03), that the trigger bounces less than 40 ms,
 that the LED patterns are visible as intended on the board, that the diagnostic
 pulse moves the motor, and every distance, braking and timing behaviour.
+
+## D74 - 2026-10-27 - Bench ceiling temporarily raised to 300 permille for speed characterization
+
+**Change:** `src/bench/BenchConsole.h::benchConfig::kMaxEffortPermille` changed
+from 150 to 300. The 500 ms duration, 400 ms stall window and 8-command budget
+are unchanged; production `kPlannedMaxEffortPermille` is untouched.
+
+**Reason:** repeated loaded bench pulses at 150 permille / 500 ms produced about
+3.1 cm in both directions (~0.0625 m/s), while the Regional 11 m / 20 s course
+needs about 0.55 m/s. An earlier 9.8 cm forward run did not repeat and is treated
+as an outlier. The 150-permille point therefore cannot characterize the required
+speed; 300 is the production placeholder ceiling and the next bounded diagnostic
+point.
+
+**Not claimed:** no calibration value was promoted; no distance scale or brake
+offset changed; no claim that 300 permille reaches the needed speed or that the
+drivetrain is healthy. The first 300 test is unloaded (wheels raised); loaded
+testing waits for the speed and tick data. Revert the bench ceiling to 150 after
+the characterization, or record why it stays.
+
+**Verification:** `pio run` and `pio run -e bench` success; no physical test yet.
+
+## D75 - 2026-10-27 - 300 permille speed point recorded; bench ceiling reverted to 150
+
+**Change:** `src/bench/BenchConsole.h::benchConfig::kMaxEffortPermille` returned
+to 150. The 500 ms duration, 400 ms stall window and 8-command budget are
+unchanged; production `kPlannedMaxEffortPermille` is untouched. The immediate
+image's independent 150-permille sequence configuration is also unchanged.
+`kPlannedForwardBrakeOffsetM` and `kPlannedReverseBrakeOffsetM` remain `0.0`
+and Provisional. No value is promoted.
+
+**Bench observations recorded:** the values below are the session readings used
+to end the temporary ceiling. No new raw capture file was added to
+`data/evidence/` in this close-out, so they remain bench observations and are not
+a `VERIFIED_STATE.md` promotion.
+
+- Loaded 300 permille, forward, clean: 286 ticks -> 283.7 mm (0.567 m/s over
+  500 ms).
+- Loaded 300 permille, forward, clean repeat: 268 ticks -> 265.8 mm
+  (0.532 m/s over 500 ms). The two clean runs averaged about 27-28 cm.
+- Loaded 300 permille, forward, outlier: 216 ticks -> 214.3 mm derived, but
+  157.5 mm measured and 0.315 m/s, about 26.5% slip. Recorded as an outlier;
+  the repeat average was not replaced by it.
+- Unloaded 150 permille: 146 ticks -> 144.8 mm (0.290 m/s).
+- Unloaded 300 permille: 406 ticks -> 402.7 mm (0.805 m/s).
+- Loaded 150 permille: about 5.5 cm at about 0.110 m/s.
+
+**Brake / H1A status:** the raised wheels test of `bench h1a-brake` produced
+resistance, so the measured behavioural mapping is B1 / shorted bridge / hold.
+The operator skipped the planned brake-stop trials because the vehicle already
+brakes well when running, so no stopping-distance series exists. The brake
+offsets stay `0.0` and H7 Part B remains open.
+
+**Not claimed:** no distance-scale or brake-offset change; no 20 s or thermal
+run; no claim that 300 permille is the course speed or a final ceiling; no claim
+that the 300-permille stopping distance is known. The scale remains the
+preliminary `0.0009919 m/tick`.
+
+**Why revert:** D74 authorized one bounded speed-characterization point, not a
+permanent increase in the bench ceiling. Keeping 300 as the ordinary ceiling
+would weaken the bounded-test policy; a further higher-effort test needs a new
+recorded reason and the same safety approval.
+
+**Verification:** after the revert, `pio run -e nano_r4`,
+`pio run -e bench`, and `pio run -e nano_r4-competition` all succeeded with no
+reported compiler warnings; `pio test -e native -f test_bench_drive` passed 25/25
+and the full native suite passed 903/903. No powered test was run after the
+revert.
+
+## D76 - 2026-10-27 - Encoder-bounded distance-test image
+
+**Change:** added `env:distance-test` (`FirmwareVariant::DistanceTest`, variant
+5, `variant=distance-test`). Its entry point is
+`src/standalone/DistanceTestMain.cpp`; the pure controller is
+`lib/evcore/src/DistanceTest.h`. One debounced trigger press drives forward at
+150/1000 effort until the encoder reaches a compile-time target (default
+**1,000 mm**, converted with the preliminary `0.0009919 m/tick` rollout scale),
+then commands `Brake` for 500 ms and latches `Disabled`. A boot-held trigger is
+ignored, one run is allowed per power cycle, and both a 1,500 ms no-encoder-
+progress bound and a 15,000 ms total drive bound latch a fault.
+
+**Why a separate image:** the competition image still refuses to arm on
+provisional calibration and the immediate image stops on time, not distance.
+This diagnostic lets the operator request a distance and observe the encoder /
+brake result without loading a competition preset or weakening a production
+gate. It reports target mm/ticks, the preliminary scale, live ticks, computed
+distance, mode, effort and fault over USB at 115200 baud.
+
+**Not claimed:** the 1,000 mm target is not a calibrated competition distance;
+the bounded brake interval is not a measured standstill; and no distance,
+braking or repeatability result exists until the image is run on the vehicle.
+The image must be run wheels-raised first with the motor-supply disconnect
+within reach.
+
+**Verification:** `pio run -e distance-test` succeeded (42,276 B flash);
+`pio run -e nano_r4`, `-e nano_r4-competition`, and `-e standalone-diag` also
+succeeded after the source-filter update, with no reported compiler warnings.
+New host suites `test_distance_sequence` (7/7) and `test_distance_entry` (4/4)
+pass, and the full native suite passed 915/915. No powered test was run.
+
+## D77 - 2026-11-07 - Two-leg 11 m forward / 4 m reverse distance-test image
+
+**Change:** extended the distance-test diagnostic
+(`lib/evcore/src/DistanceTest.h`,
+`src/standalone/DistanceTestMain.cpp`) from one forward leg to two encoder-
+bounded legs. The image now requests **11,000 mm forward** and **4,000 mm
+reverse** (preliminary scale `0.0009919 m/tick` -> **11,090** and **4,033**
+ticks), using one debounced trigger press at **150 permille** effort.
+
+The sequence is forward target -> 500 ms `Brake` -> encoder-stable settle
+(500 ms stable, 3,000 ms timeout) -> reverse target measured from the settled
+turnaround -> 500 ms `Brake` -> settle -> terminal `Disabled`. Each leg has its
+own 1,500 ms no-progress bound and a **150,000 ms** hard drive bound; the
+measured loaded 150-permille speed is about 0.11 m/s, so 11 m is roughly 100 s
+before startup losses. A settle that never stabilizes latches the new
+`DidNotSettle` fault. One run is allowed per power cycle, and a trigger held
+through boot is still ignored.
+
+The telemetry now reports separate forward and reverse targets, and the
+asymmetry between the leg distances is explicit in configuration. The boot
+line reports both distances/ticks, scale, effort, brake, settle and
+timeouts; the status line reports the active leg, current target, remaining
+ticks, live distance and mode. The reverse start tick is exposed read-only for
+that report. This also fixes a `DistanceTestOutput` initializer that read the
+member instead of the constructor parameter, which could have driven at zero
+magnitude.
+
+**Not claimed:** the 11 m and 4 m targets are diagnostic requests, not calibrated
+competition geometry; the 500 ms brake intervals and encoder-settle windows are
+not measured standstills; no distance, braking, repeatability or reversal
+result exists until the image is run on the vehicle. The 11 m leg needs a clear
+long path and the motor-supply disconnect within reach; wheels-raised first.
+No competition gate was bypassed and the competition image is unchanged.
+
+**Verification:** `test_distance_sequence` **10/10**, `test_distance_entry`
+**4/4**, and the full native suite **918/918** passed (2:25 total). All four
+firmware environments built with no reported warnings: `nano_r4` 41,528 B,
+`nano_r4-competition` 80,944 B, `standalone-diag` 81,652 B, `distance-test`
+42,936 B flash. No powered test was run.
+
+## D78 - 2026-11-07 - Distance-test effort raised to the measured 300-permille point
+
+**Change:** `src/standalone/DistanceTestMain.cpp` now commands **300 permille**
+instead of 150 for both distance-test legs, and the per-leg hard drive bound is
+**60,000 ms** instead of 150,000 ms. The 11 m / 4 m targets, 500 ms brake,
+500 ms stable settle / 3,000 ms timeout, and 1,500 ms progress bound are
+unchanged.
+
+**Why:** 300 permille is the production placeholder ceiling and the only
+characterized higher-effort point: loaded bench pulses measured about
+**0.53-0.57 m/s** there versus about **0.11 m/s** at 150 (D75). That makes the
+11 m leg about 20 s instead of roughly 100 s. The 60 s per-leg bound covers
+travel 2-3x slower than that measured point while keeping the stall guard at
+1.5 s. The actual continuous-run speed and stopping distance at 300 permille
+are still unmeasured.
+
+**Not claimed:** this is not a calibration promotion and not a competition
+speed. The harder stop/settle behavior at the higher speed is unverified, the
+brake interval remains a bounded command rather than a measured standstill, and
+the image still requires wheels-raised first testing with the motor-supply
+disconnect reachable. The competition image and its gates are unchanged.
+
+**Verification:** `test_distance_sequence` **10/10** and `test_distance_entry`
+**4/4** pass; the full native suite passed **918/918** (2:10). All four firmware
+environments built with no reported warnings; `distance-test` remains 42,936 B
+flash. No powered test was run.
+
+## D79 - 2026-11-07 - Distance-test raised to 900 permille for a nominal 3x run
+
+**Change:** with explicit operator approval, the distance-test image now uses
+**900 permille** for both legs (was 300) and the hard per-leg drive bound is
+**30,000 ms** (was 60,000). `lib/evcore/src/DistanceTest.h` raises its
+diagnostic-only effort ceiling from 500 to **900** so this configuration is
+legal. The production ceiling (`kPlannedMaxEffortPermille`) remains **300** and
+the competition image, preset and gates are unchanged.
+
+**Why:** the operator asked for 3x the current diagnostic speed. The 900
+command is exactly 3x the previous 300 command, but motor speed is not linear in
+effort: no 900-permille speed measurement exists. The 11 m leg may be about 7 s
+if speed scaled directly; this is an estimate, not a result. The 1.5 s
+no-progress bound remains the fast stall guard, and 30 s still allows an 11 m
+leg at about 0.37 m/s or faster.
+
+**Not claimed:** 3x actual vehicle speed is not verified. The 900 point may
+produce a much longer stopping distance, weaker tracking or traction loss; the
+500 ms brake interval and 3 s settle timeout are unchanged and were not tuned
+for this speed. This is a diagnostic command, not a competition calibration.
+Wheels-raised testing first, then a clear floor path with the motor-supply
+disconnect reachable, is mandatory.
+
+**Verification:** `test_distance_sequence` **10/10** and `test_distance_entry`
+**4/4** pass. The sequence test now explicitly accepts the 900 ceiling and still
+refuses 901. Full native suite passed **918/918** (2:15). All four firmware
+environments built with no reported warnings: `nano_r4` 41,528 B,
+`nano_r4-competition` 80,944 B, `standalone-diag` 81,652 B, `distance-test`
+42,936 B flash. No powered test was run.
+
+## D80 - 2026-11-07 - Distance-test values collected into one settings header
+
+**Change:** all per-image distance-test values now live in a single file,
+`src/standalone/DistanceTestSettings.h`: both distances, derived metre/tick
+targets, effort, brake/settle/progress/drive timeouts, trigger debounce values,
+USB telemetry cadence, and the assembled `ev::DistanceTestConfig`. The entry
+point includes that header, imports the namespace, and uses the single `kConfig`
+object. It no longer defines run values itself.
+
+The shared rollout scale remains `kPlannedDistancePerEncoderTickM` in
+`src/VehicleConfig.h`, and the generic diagnostic effort ceiling and validation
+bounds remain in `lib/evcore/src/DistanceTest.h`; those are shared safety and
+calibration sources, not per-image run inputs. The entry tests import the same
+namespace, so they compile against the same settings the image uses.
+
+**Not claimed:** this is a code-organization change only. It does not change any
+value: the image still commands 900 permille for 11 m forward and 4 m reverse,
+with a 500 ms brake, 500/3,000 ms settle, 1.5 s progress bound and 30 s per-leg
+drive bound. No physical behavior was measured.
+
+**Verification:** `test_distance_sequence` **10/10** and `test_distance_entry`
+**4/4** pass. Full native suite passed **918/918** (2:35). All four firmware
+environments built with no reported warnings: `nano_r4` 41,528 B,
+`nano_r4-competition` 80,944 B, `standalone-diag` 81,652 B, `distance-test`
+42,936 B flash. No powered test was run.
+
+## D81 - 2026-11-07 - Distance-test settings expressed as event inputs
+
+> Superseded by D82: the event does not announce forward or backward leg
+> distances; those are derived from Target Distance and Bottle Line.
+
+**Change:** the top of `src/standalone/DistanceTestSettings.h` now holds the
+three event-facing inputs: **Target Time** `kTargetTimeS = 20.0 s`, **forward
+distance** `kForwardDistanceM = 11.0 m`, and **backward distance**
+`kBackwardDistanceM = 4.0 m`. The millimetre values and encoder tick targets are
+derived from those inputs. Every variable in the header now has a comment
+stating its role and units.
+
+The event Target Time now supplies the base for the per-leg hard drive bound:
+`kDriveTimeoutMs = kTargetTimeMs + 10,000 ms`. At the current 20.0 s Target
+Time that is **30,000 ms**, unchanged from D79. The margin allows a run slower
+than the announced Target Time; it does not command speed or guarantee the run
+meets the Target Time. The boot line now reports `backward_mm`,
+`backward_ticks`, and `target_time_ms` (the previous `reverse_mm`/`reverse_ticks`
+labels were renamed to match the input). The reverse controller still uses
+`kReverseTargetTicks` internally.
+
+**Not claimed:** the 11.00 m forward target is outside the event's 5.00-9.00 m
+range and remains a diagnostic request; change the event inputs for a
+competition-path test. The 900-permille effort, brake/settle behavior, and
+stopping distance are still unmeasured. No physical test was run.
+
+**Verification:** `test_distance_sequence` **10/10** and `test_distance_entry`
+**4/4** pass; the entry test now checks `target_time_ms` and the renamed
+backward labels. Full native suite passed **918/918** (2:31). All four firmware
+environments built with no reported warnings: `nano_r4` 41,528 B,
+`nano_r4-competition` 80,944 B, `standalone-diag` 81,652 B, `distance-test`
+42,956 B flash. No powered test was run.
+
+## D82 - 2026-11-07 - Distance-test geometry derived from event landmarks
+
+**Change:** supersedes D81's framing that the forward and backward distances
+were event inputs. The event announces a Target Point and a Bottle Line, not a
+backward distance. The top-level event inputs in
+`src/standalone/DistanceTestSettings.h` are now **Target Time**
+`kTargetTimeS = 20.0 s`, **Target Distance** `kTargetDistanceM = 5.00 m`, and
+**Bottle Line Distance** `kBottleLineDistanceM = 3.00 m`. The two leg distances
+are derived: forward is Target Distance + Bottle Line + forward-stop margin;
+backward is Bottle Line + forward-stop margin. `kForwardStopMarginM` is
+`0.00 m` because this diagnostic has no calibration gate; the competition image
+requires a measured margin before it will plan a run. The defaults produce
+**8.00 m forward / 3.00 m backward**, or **8,065 / 3,024 ticks** at the
+preliminary scale, for **11.00 m total** travel: the same out-and-back rule
+course as the competition preset.
+
+The event inputs are range-checked against `ev::rules2027` at compile time,
+but the level-specific grid is not checked. Tournament level is deliberately
+not an input because it changes the Bottle Start Point and grid spacing, not
+either leg endpoint. The boot line now reports
+`target_mm` and `bottle_line_mm` in addition to the derived `forward_mm`,
+`backward_mm`, and tick targets. The effort, brake, settle, progress, and
+per-leg timeout behavior is unchanged. The controller still measures the reverse
+leg from the settled forward turnaround, so forward travel during braking and
+settling is not subtracted from the reverse target or the final position.
+
+**Not claimed:** the 0.00 m forward-stop margin is rule geometry, not a measured
+competition execution stop; no bottle interaction, calibration, or physical
+distance was validated. The 900-permille effort and stopping distance remain
+unmeasured. No powered test was run.
+
+**Verification:** `test_distance_sequence` **10/10** and `test_distance_entry`
+**4/4** pass; the entry test now checks `target_mm` and `bottle_line_mm`. Full
+native suite passed **918/918** (2:33). `env:distance-test` built with no
+reported warnings at **42,992 B** flash. The other firmware images are unchanged
+by this settings-only edit. No powered test was run.

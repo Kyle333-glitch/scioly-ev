@@ -416,7 +416,7 @@ inline RunExecutionPlanResult buildRunExecutionPlan(
     }
 
     // 4. Derive the execution landmarks. The nominal contact position is the
-    //    announced Bottle Start Point advanced by the pusher's measured lead; the
+    //    rule-derived Bottle Start Point advanced by the pusher's measured lead; the
     //    credible window is the measured tolerance either side of it; capture is
     //    the configured advance past it; and the forward stop is the Bottle Line
     //    plus the measured margin - never the Bottle Line itself. The window's

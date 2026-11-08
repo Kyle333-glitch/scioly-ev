@@ -3,6 +3,7 @@
 #include <Arduino.h>
 
 #include <BenchDrive.h>
+#include <DistanceTest.h>
 #include <ImmediateSequence.h>
 #include <MotorDriverPlan.h>
 
@@ -314,6 +315,15 @@ inline void applyBench(const ev::BenchDriveOutput& output) {
 // and `ev::drv8874InputsForRequest()`, preserving the DRV8874 PH/EN/nSLEEP
 // direction-change de-energize ordering.
 inline void applyImmediate(const ev::ImmediateDriveOutput& output) {
+    writeLevels(ev::drv8874InputsForRequest(output.mode(), output.magnitudePermille()));
+}
+
+// Applies one bounded output from `ev::DistanceTestController`
+// (`src/standalone/DistanceTestMain.cpp`, `env:distance-test`).
+//
+// `DistanceTestOutput` has a private constructor accessible only to that
+// controller, so no production module can build a command for this entry point.
+inline void applyDistanceTest(const ev::DistanceTestOutput& output) {
     writeLevels(ev::drv8874InputsForRequest(output.mode(), output.magnitudePermille()));
 }
 

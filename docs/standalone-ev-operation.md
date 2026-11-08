@@ -4,14 +4,16 @@ This is the operator guide for the laptop-free images:
 
 | Image | Environment | What it is |
 |---|---|---|
-| **Immediate standalone (default)** | `env:nano_r4` | Open-loop, pencil-triggered movement sequence (`POWER_OFF → INITIALIZING → WAITING_FOR_TRIGGER → FORWARD → STOPPING → REVERSE → FINISHED`). No laptop, no serial arming, no 1.5 s hold gesture, and no competition calibration gates. |
+| **Immediate standalone** | `env:nano_r4` | Open-loop, pencil-triggered movement sequence (`POWER_OFF → INITIALIZING → WAITING_FOR_TRIGGER → FORWARD → STOPPING → REVERSE → FINISHED`). No laptop, no serial arming, no 1.5 s hold gesture, and no competition calibration gates. |
 | **Standalone diagnostic** | `env:standalone-diag` | Supervised, wheels-raised test: one bounded, low-effort motor pulse from the physical pencil trigger. Proves the trigger, the driver enable path and the onboard battery supply work with no computer attached. |
-| **Standalone competition** | `env:nano_r4-competition` | The calibrated competition image. Arms itself from the physical trigger (1.5 s hold), loads the competition preset, and runs the full competition state machine after a start press once calibration in section E is complete. |
+| **Distance test** | `env:distance-test` | Supervised, trigger-started two-leg run that stops each leg on an encoder tick target (default 8.00 m forward to the Bottle Line, then 3.00 m reverse from the forward turnaround) instead of a fixed duration, brakes and settles between legs, then latches disabled. Uses the preliminary rollout scale; it is a diagnostic, not the competition image. |
+| **Standalone competition (default)** | `env:nano_r4-competition` | The calibrated competition image. Arms itself from the physical trigger (1.5 s hold), loads the competition preset, and runs the full competition state machine after a start press once calibration in section E is complete. |
 
 Status of each claim in this file:
 
-* **Software implemented and built** — both images compile, and the logic is
-  covered by host tests (`test/test_standalone/`).
+* **Software implemented and built** — all standalone images compile, and the
+  logic is covered by host tests (`test/test_standalone/`,
+  `test/test_distance_sequence/`, `test/test_distance_entry/`).
 * **Bench testing outstanding** — no motor has been powered and no trigger has
   been pressed by a coding agent. Every physical step below is a step you perform
   and record.
@@ -113,7 +115,7 @@ approximate duration) in your test notes.
 
 ## C. Uploading the autonomous firmware
 
-### C1. Immediate standalone movement sequence (default `env:nano_r4`)
+### C1. Immediate standalone movement sequence (`env:nano_r4`)
 
 ```powershell
 Set-Location "$HOME\Projects\scioly-ev"
@@ -158,7 +160,57 @@ The diagnostic is output-only (no motor-drive command exists in this image)
 and is never required: with no USB host attached nothing is sent and the
 sequence runs identically. **Close the monitor before the untethered test.**
 
-### C2. Calibrated competition firmware (`env:nano_r4-competition`)
+### C2. Encoder distance test (`env:distance-test`)
+
+```powershell
+Set-Location "$HOME\Projects\scioly-ev"
+pio run -e distance-test
+pio run -e distance-test -t upload
+```
+
+This diagnostic image loads no competition preset and bypasses no calibration
+gate. All of its per-image run values live in
+`src/standalone/DistanceTestSettings.h`; the shared scale stays in
+`src/VehicleConfig.h`. The top of that file holds the event inputs: **Target
+Time** (currently 20.0 s), **Target Distance** (currently 5.00 m), and **Bottle
+Line Distance** (currently 3.00 m). The event does not announce a backward
+distance; the two legs are derived from the same rule geometry the competition
+image uses. The forward leg runs from the Start Point to the forward stop,
+currently the Target Point plus the Bottle Line (8.00 m), because the
+diagnostic's forward-stop margin is 0.00 m. The reverse leg is commanded 3.00 m
+back from that settled forward turnaround; forward travel during braking and
+settling is not subtracted, so the final resting position is a measurement, not
+an absolute return-to-Target-Point controller. The 0.00 m margin is deliberate:
+this image has no calibration gate. The competition image requires a measured
+forward-stop margin before it will plan a run. The diagnostic converts those
+distances to encoder ticks using the preliminary rollout scale in
+`src/VehicleConfig.h`. One
+debounced trigger press drives forward at 900/1000 effort to the forward tick
+target, commands `Brake` for 500 ms, waits until the encoder has been stable for
+500 ms (3,000 ms timeout), then drives reverse to the reverse tick target
+measured from that settled turnaround. It brakes and settles again, then latches
+`Disabled`. It faults and de-energizes after 1,500 ms without encoder progress on
+either leg or one event Target Time plus a 10,000 ms margin of drive time per
+leg (currently 30,000 ms; the Target Time is used as a conservative per-leg
+bound, not as a speed command).
+One run per power cycle.
+
+The 900-permille command is 3x the previous 300-permille diagnostic command,
+but effort and speed are not linear and the actual speed is unmeasured. The
+8.00 m forward leg and 3.00 m reverse leg should each be much shorter than the
+~20 seconds measured for the previous 11 m forward request at 300 permille; the
+stopping distance will also be longer. Do not rely on an unmeasured speed
+estimate. 900 is diagnostic-only; the production ceiling remains 300 permille.
+Keep the full path clear and the motor-supply disconnect reachable. Keep the first runs
+wheels-raised, then run on the floor and measure both the forward turnaround
+and final stopping position. `pio device monitor` reports `variant=distance-test`,
+the announced Target Distance and Bottle Line Distance, both derived leg
+distances/ticks, the scale, the current leg, and live ticks/distance. Record the
+start, forward turnaround, reverse tick target and measured final position; the
+differences include travel during the bounded 500 ms brake intervals and are
+not standstill measurements.
+
+### C3. Calibrated competition firmware (`env:nano_r4-competition`, default)
 
 ```powershell
 Set-Location "$HOME\Projects\scioly-ev"
@@ -178,8 +230,8 @@ Optional identity check over USB: `pio device monitor`, expect
 ## D. Running the EV autonomously (competition image only)
 
 This section is the calibrated competition image (`env:nano_r4-competition`).
-It does **not** apply to the default immediate image in C1, which needs only
-the single press described there and has no arm gesture.
+It does **not** apply to the immediate image in C1 or the distance-test image in
+C2, which need only the single press described there and have no arm gesture.
 
 ### D1. What the controls do
 
@@ -232,7 +284,7 @@ motor: the fresh run needs a fresh 1.5 s hold and then a fresh press.
 ### D4. What to expect before calibration is complete
 
 The preset is event geometry (Regional/Invitational, 5.00 m, 20.0 s, bottle line
-1.00 m beyond the target) and **not** calibration. While any value in
+3.00 m beyond the target) and **not** calibration. While any value in
 `src/VehicleConfig.h` is `Provisional`, the arm is refused and the LED keeps the
 heartbeat. That is the correct behavior: the firmware will not drive on an
 unmeasured tick scale, brake offset or gain, and it will not pretend to.

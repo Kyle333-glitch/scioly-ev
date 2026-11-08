@@ -14,8 +14,11 @@ the change is logged (`VERIFIED_STATE.md`, "How to promote a fact").
 
 - **Do not raise any ceiling to make a step pass.** The bench ceiling is
   `benchConfig::kMaxEffortPermille` = **150 permille**, with
-  `kMaxCommandDurationMs` = **500 ms** and a per-arm budget of **8 commands**
-  (`src/bench/BenchConsole.h`); `kPlannedMaxEffortPermille` (300 permille) is the
+  `kMaxCommandDurationMs` = **500 ms**, `kStallWindowMs` = **400 ms**, and a
+  per-arm budget of **8 commands** (`src/bench/BenchConsole.h`). The one
+  temporary 300-permille speed-characterization point (D74/D75) is recorded and
+  the ceiling is back to 150; a higher value needs a new recorded reason, not a
+  bring-up override. `kPlannedMaxEffortPermille` (300 permille) is the
   *production* placeholder safety ceiling, **not** a bench ceiling. If a step
   needs more than the bench ceiling, stop and say so (C4/C7).
 - One behavior at a time. Drivetrain unloaded (wheels off the floor) for

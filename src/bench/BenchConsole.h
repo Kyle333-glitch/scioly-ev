@@ -104,6 +104,11 @@ namespace benchConfig {
 // on purpose: the first powered test is the first time the drivetrain moves.
 // D35: reverted the temporary 300-permille tournament override back to 150; a
 // higher ceiling needs a recorded reason, not a bring-up override.
+// D74 (2026-10-27) temporarily raised this to 300 for one bounded
+// speed-characterization point; D75 recorded that point and reverted the ceiling
+// to 150. The 500 ms duration, 400 ms stall window and 8-command budget are
+// unchanged. A higher ceiling needs a new recorded reason, not a bring-up
+// override.
 constexpr uint16_t kMaxEffortPermille = 150U;
 
 // The longest a single bench command may last, milliseconds.

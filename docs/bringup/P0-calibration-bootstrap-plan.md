@@ -23,9 +23,11 @@ bootstrap order controls (P-H14 C2).
 ## F. Which existing bench modes collect useful data
 
 - B2 `bench drive <fwd|rev> <permille> <ms>` (bounded: ≤150 permille, ≤500 ms,
-  ≤8 cmds/arm): open-loop effort trials for H5/H6-part-1. The typed triple + `BENCH`
-  replies + capture timestamps are the command record. `EVS3 motor/effort` is
-  Disabled/0 under bench ownership — never read it as the applied command (P-H6 C1).
+  ≤8 cmds/arm; the one 300-permille speed-characterization point is recorded in
+  D74/D75 and the ceiling is back to 150): open-loop effort trials for
+  H5/H6-part-1. The typed triple + `BENCH` replies + capture timestamps are the
+  command record. `EVS3 motor/effort` is Disabled/0 under bench ownership — never
+  read it as the applied command (P-H6 C1).
 - B1 loop/watchdog readout, B3 raw tick readout, B4 raw input readout: cadence,
   tick, and level evidence. No bench command closes the velocity loop.
 
@@ -42,7 +44,7 @@ bootstrap order controls (P-H14 C2).
   telemetry rate, pre-registered tracking-error/stability criteria. Pass → promote
   P/I to Measured with capture pointer; fail → re-derive, never raise ceilings to
   pass (`kMaxEffortPermille` bench 150 / production-placeholder 300 are safety
-  ceilings, not tuning knobs).
+  ceilings, not tuning knobs; the 300 bench point was D74/D75 only).
 - **I. Safety prerequisites:** Block E PASS; H0/H0W; H1A (disconnect method +
   limit recorded); H1B (trigger + supply); H2 (sign + retention); bounded
   first-power human approval (F-P1..F-P17, stall citation F-P8, disconnect drill

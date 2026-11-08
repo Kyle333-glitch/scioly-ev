@@ -55,8 +55,8 @@ constexpr double kTargetDistanceM = 5.00;
 // duration (see the note above).
 constexpr double kTargetTimeS = 20.0;
 
-// Rule 8.j: 1.00 m beyond the Target Point.
-constexpr double kBottleLineDistanceM = 1.00;
+// Rule 8.j: 3.00 m beyond the Target Point.
+constexpr double kBottleLineDistanceM = 3.00;
 
 // The preset as the operator-interface field type, so it travels through exactly
 // the same `config set` path a typed configuration does. Built field by field
