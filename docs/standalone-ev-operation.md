@@ -6,7 +6,7 @@ This is the operator guide for the laptop-free images:
 |---|---|---|
 | **Immediate standalone** | `env:nano_r4` | Open-loop, pencil-triggered movement sequence (`POWER_OFF → INITIALIZING → WAITING_FOR_TRIGGER → FORWARD → STOPPING → REVERSE → FINISHED`). No laptop, no serial arming, no 1.5 s hold gesture, and no competition calibration gates. |
 | **Standalone diagnostic** | `env:standalone-diag` | Supervised, wheels-raised test: one bounded, low-effort motor pulse from the physical pencil trigger. Proves the trigger, the driver enable path and the onboard battery supply work with no computer attached. |
-| **Distance test** | `env:distance-test` | Supervised, trigger-started two-leg run that stops each leg on an encoder tick target (default 8.00 m forward to the Bottle Line, then 3.00 m reverse from the forward turnaround) instead of a fixed duration, brakes and settles between legs, then latches disabled. Uses the preliminary rollout scale; it is a diagnostic, not the competition image. |
+| **Distance test** | `env:distance-test` | Supervised, trigger-started two-leg run that stops each leg on an encoder tick target (default 8.00 m forward to the Bottle Line, then 3.00 m reverse from the forward turnaround) instead of a fixed duration, brakes and settles between legs, then latches disabled. The shipped forward leg is the bottle-aware Strategy B profile (cruise, approach, gentle contact push, bounded push ramp); no laptop, serial arming or production calibration gate is needed. Shipped effort is the conservative 300 permille (unvalidated; see C2). Uses the preliminary rollout scale; it is a diagnostic, not the competition image. |
 | **Standalone competition (default)** | `env:nano_r4-competition` | The calibrated competition image. Arms itself from the physical trigger (1.5 s hold), loads the competition preset, and runs the full competition state machine after a start press once calibration in section E is complete. |
 
 Status of each claim in this file:
@@ -14,7 +14,8 @@ Status of each claim in this file:
 * **Software implemented and built** — all standalone images compile, and the
   logic is covered by host tests (`test/test_standalone/`,
   `test/test_distance_sequence/`, `test/test_distance_entry/`,
-  `test/test_distance_bottle_profile/`).
+  `test/test_distance_bottle_profile/`, and the golden-trace regression in
+  `test/test_distance_legacy_golden/`).
 * **Bench testing outstanding** — no motor has been powered and no trigger has
   been pressed by a coding agent. Every physical step below is a step you perform
   and record.
@@ -177,7 +178,13 @@ pio run -e distance-test -t upload
 ```
 
 This diagnostic image loads no competition preset and bypasses no calibration
-gate. All of its per-image run values live in
+gate. It also has no arming command, no serial/USB authorization input and no
+laptop dependency: power-on de-energizes the driver, the trigger must be
+observed stably released, and one debounced pencil press starts the run. The
+production readiness gates (calibration provenance, execution plan, hardware
+verification records) are not called by this image; the only precondition left
+is the compile-time configuration-validity check. All of its per-image run
+values live in
 `src/standalone/DistanceTestSettings.h`; the shared scale stays in
 `src/VehicleConfig.h`. The top of that file holds the event inputs: **Target
 Time** (currently 20.0 s), **Target Distance** (currently 5.00 m), **Bottle
@@ -187,47 +194,62 @@ Bottle Start Point from `lib/evcore/src/RunConfig.h`). The event does not
 announce a backward distance; the two legs are derived from the same rule
 geometry the competition image uses. The forward leg runs from the Start Point
 to the forward stop, currently the Target Point plus the Bottle Line (8.00 m),
-because `kForwardStopMarginM` defaults to `0.00 m`. The reverse leg is commanded
-3.00 m back from that settled forward turnaround; forward travel during braking
-and settling is not subtracted, so the final resting position is a measurement,
-not an absolute return-to-Target-Point controller.
+because `kForwardStopMarginM` and `kForwardStopCompensationM` both default to
+`0.00 m`. The reverse leg is the forward leg minus the Target Distance (3.00 m)
+measured from that settled forward turnaround; forward travel during braking and
+settling is not subtracted, so the final resting position is a measurement, not
+an absolute return-to-Target-Point controller.
 
-With `kEnableBottleProfile = false` (**shipped default**), one debounced trigger
-press preserves the exact baseline `distance-test` behavior (`kEffortPermille = 900`,
-900/1000 diagnostic effort; production ceiling in `src/VehicleConfig.h` remains
-300 permille): it drives forward at `kEffortPermille` to the forward tick target,
-commands `Brake` for 500 ms, waits until the encoder has been stable for 500 ms
-(3,000 ms timeout), then drives reverse at `kEffortPermille` to the reverse tick
-target measured from that settled turnaround. It brakes and settles again, then
-latches `Disabled`. It faults and de-energizes after 1,500 ms without encoder
-progress on either leg or one event Target Time plus a 10,000 ms margin of drive
-time per leg (currently 30,000 ms). One run per power cycle. Stopping distance
-and speed at 900 permille are unmeasured; after electrical clearance, consider
-lowering `kEffortPermille` to `300U` for initial wheels-up and low-speed floor
-re-verification before testing higher efforts.
+With `kEnableBottleProfile = true` and `kEnablePushRamp = true` (**shipped
+default**, Strategy B), one debounced trigger press runs the bottle-aware forward
+leg described below: cruise at `kEffortPermille`, slew down across the approach
+margin, hold the gentle contact effort past predicted contact, then ramp pushing
+effort up to the bounded ceiling. It commands `Brake` for 500 ms at the forward
+target, waits until the encoder has been stable for 500 ms (3,000 ms timeout),
+then drives reverse at `kEffortPermille` to the reverse tick target measured from
+that settled turnaround. It brakes and settles again, then latches `Disabled`.
+It faults and de-energizes after 1,500 ms without encoder progress on either leg
+or one event Target Time plus a 10,000 ms margin of drive time per leg (currently
+30,000 ms). One run per power cycle. Setting `kEnableBottleProfile = false`
+restores the baseline flat-effort forward leg, with every stop, settle, reversal,
+stall and timeout behavior unchanged.
+
+**Shipped effort is `kEffortPermille = 300U`.** That is a deliberate conservative
+configuration decision matching the 300-permille production ceiling
+(`kPlannedMaxEffortPermille`), and it is **not** a claim that 300 is electrically
+proven safe: the RA4M1 overheating root cause is unresolved and no effort has
+been physically validated on this vehicle. The controller's supported range is
+unchanged (900 permille maximum), and the historical 900-permille configuration
+remains covered as a synthetic regression case in the host tests. The
+non-bottle command sequence at 300 is identical to the `9bdec87` baseline at the
+same effort; `test/test_distance_legacy_golden/` proves that against traces
+generated from the original controller, at both 300 and 900. Stopping distance
+and speed at any effort are unmeasured.
 
 #### Optional bottle-aware forward motion profile (`kEnableBottleProfile`)
 
-Setting `kEnableBottleProfile = true` in `src/standalone/DistanceTestSettings.h`
-enables a bounded forward-leg effort profile while keeping all stopping,
+The profile is enabled in `src/standalone/DistanceTestSettings.h` by default.
+It is a bounded forward-leg effort profile while keeping all stopping,
 settling, reversal, stall, and timeout behavior unchanged:
 
 * **`CRUISE`** (`0 .. approachStartTicks - 1`): normal effort `kEffortPermille`.
 * **`APPROACH`** (`approachStartTicks .. predictedContactTicks - 1`): deterministic
   effort ramp-down bounded by both spatial progress across `kApproachMarginM`
-  and temporal slew `kRampDownPermillePerSec` (evaluated on a 20 ms / 50 Hz
-  cadence).
+  and temporal slew `kRampDownPermillePerSec` (at most one effort update per
+  20 ms; the control loop's actual period can be longer).
 * **`CONTACT_PUSH`** (`>= predictedContactTicks`): gentle controlled push at
   `kContactPushEffortPermille` all the way to `kForwardTargetTicks` (**Strategy A**,
-  the default when `kEnablePushRamp = false`).
-* **`PUSH_RAMP`** (**Strategy B**, active **only** when `kEnablePushRamp = true`):
-  after holding `CONTACT_PUSH` for `kPushRampDelayAfterContactM` past predicted
-  contact, gradually increases pushing effort across `kPushRampSpanM` at most
-  `kRampUpPermillePerSec` up to `kPushRampEffortCeilingPermille` (`<= kEffortPermille`).
+  the rollback when `kEnablePushRamp = false`).
+* **`PUSH_RAMP`** (**Strategy B**, the **shipped default** with
+  `kEnablePushRamp = true`): after holding `CONTACT_PUSH` for
+  `kPushRampDelayAfterContactM` past predicted contact, gradually increases
+  pushing effort across `kPushRampSpanM` at most `kRampUpPermillePerSec` up to
+  `kPushRampEffortCeilingPermille` (`<= kEffortPermille`).
   **Passing the Bottle Start Point does not mean the bottle is released:** the
   pusher remains against the bottle throughout the forward leg, and the motor
-  encoder cannot detect whether the bottle tipped or disengaged. Keep
-  `kEnablePushRamp = false` unless physical runs demonstrate stable pushing.
+  encoder cannot detect whether the bottle tipped or disengaged. Set
+  `kEnablePushRamp = false` (Strategy A) if physical runs show the ramp is unsafe
+  or the push is not stable.
 
 All geometric and effort constants (`kPusherContactLeadM`, `kApproachMarginM`,
 `kContactPushEffortPermille`, `kRampDownPermillePerSec`, `kPushRamp*`) are
@@ -246,6 +268,20 @@ marked **UNCALIBRATED** in `DistanceTestSettings.h` until measured on the floor.
     front-mounted MP passes `bottleStartM`).
   * `predictedContactM = bottleStartM - kPusherContactLeadM`,
     `approachStartM = predictedContactM - kApproachMarginM`.
+* **Forward-stop reference and endpoint compensation:** the forward stop is an MP
+  position, `Target Point + Bottle Line + kForwardStopMarginM +
+  kForwardStopCompensationM`. Neither `kPusherContactLeadM` nor the pusher face
+  is the bottle's scoring reference, so the lead is deliberately **not**
+  subtracted from the forward target. `kForwardStopCompensationM` (signed,
+  default `0.00 m`, bounded to one vehicle length) is the single measured
+  constant that absorbs everything between the pusher face and the scoring
+  reference after the push - bottle radius, catcher shape, rotation, and
+  slipping. Positive drives the MP further past the Bottle Line (the bottle
+  finished short); negative stops short of it (the bottle finished past). The
+  reverse leg is derived as `forward distance - kTargetDistanceM`, so the
+  settled turnaround returns the MP to the Target Point whatever the
+  compensation is. Calibrate it from the observed bottle position, after the
+  approach itself behaves.
 * **What software cannot do:** PWM permille is not motor speed (actual floor
   contact speed depends on friction, load, and coasting and must be observed
   physically); software cannot prevent bottle tipping if the mechanical pusher
@@ -253,57 +289,103 @@ marked **UNCALIBRATED** in `DistanceTestSettings.h` until measured on the floor.
   cannot detect whether the bottle was touched, remained upright, slipped, or
   disengaged.
 
-**Minimal future calibration checklist (ONLY after electrical root-cause clearance):**
+**Approach diagnostics (`EV approach_crossed`, `EV approach_summary`):**
 
-1. **Electrical clearance and wheels-raised check:** only after a person
-   experienced with electronics investigates and clears the RA4M1 overheating
-   root cause, confirm safe rail voltages, ground continuity, and wheels-raised
-   operation (`EV BOOT` reports `bottle_prof=1`, `bottle_mm`, `approach_mm`,
-   `approach_ticks`, `contact_mm`, `contact_ticks`, `contact_permille`,
-   `push_ramp`, `push_ceil_permille`; live status reports
-   `fwd_phase=cruise|approach|contact_push|push_ramp`).
-2. **Record one baseline bottle-interaction run:** set measured
-   `kPusherContactLeadM`, place the official bottle at the rule mark, run once,
-   and log all nine fields:
-   * predicted contact position (`contact_mm` / `contact_ticks`);
-   * actual observed contact position (independent witness mark / video);
-   * contact behavior (gentle capture vs bounce/deflection);
-   * whether the bottle tips or wheels slip;
-   * whether the bottle crosses the Bottle Line;
-   * forward stopping (turnaround) position;
-   * final stopping position relative to the Target Point;
-   * total run time;
-   * any electrical or thermal abnormalities (MCU/driver heat, supply sag,
-     resets, or `fault=...`).
-3. **Adjust one parameter from the measurement:**
-   * *Early contact (actual touch ahead of predicted):* increase
-     `kPusherContactLeadM` (`= bottleStartM - mpAtObservedTouchM`).
-   * *Late contact (actual touch past predicted):* decrease
-     `kPusherContactLeadM`.
-   * *Excessive impact speed (contact position matches prediction, but vehicle
-     still carries too much speed at touch):* increase `kApproachMarginM` or
-     lower `kContactPushEffortPermille` (or increase `kRampDownPermillePerSec`
-     if temporal slew prevented reaching contact effort before touch).
-   * *Insufficient pushing force (stalls with `fault=no_encoder_progress` or
-     creeps into `fault=drive_timeout`):* raise `kContactPushEffortPermille` in
-     small steps (`<= kEffortPermille`), never disabling `kProgressTimeoutMs` or
-     `kDriveTimeoutMs`.
-   * *Forward stopping distance short or excessive relative to Bottle Line:*
-     increase `kForwardStopMarginM` only from measured shortfall if the bottle
-     stops short of the Bottle Line; reduce `kForwardStopMarginM` (down to
-     `0.00 m`) or lower push effort if forward turnaround overshoots excessively.
-4. **Record one confirmation run** (repeat if bottle stability or stopping
-   accuracy varies across runs).
-5. **Competition-readiness gate and rollback:** use the bottle profile only if
+The optional profile combines spatial interpolation with a temporal slew limit,
+so the vehicle can reach the *predicted* contact tick before the commanded
+effort has finished dropping to `kContactPushEffortPermille`. Two one-shot USB
+lines make that visible without high-frequency logging:
+
+* `EV approach_crossed` - printed on the pass when the encoder first reaches
+  `predictedContactTicks`: the tick and millimetre threshold, the crossing
+  timestamp and encoder position, the effort commanded on that pass, whether
+  contact effort was already reached, and the illustrative feasibility
+  arithmetic (`required_ms` at `kRampDownPermillePerSec` versus `available_ms`
+  actually spent in the approach at the observed average rate).
+* `EV approach_summary` - printed once when the forward leg ends (target reached
+  or faulted): the same retained summary plus when contact effort was ultimately
+  reached, if it was late.
+
+What they mean, and do not mean: `predicted` contact is geometry, never an
+observation that the bottle was touched; commanded permille is not speed or
+torque; `avg_ticks_s` is an average encoder rate over the approach (not
+approach-entry speed, not a velocity estimate). `contact_at_or_before=0` with
+`feasible=0` means the configured ramp-down rate needed more travel time than
+the approach had: increase `kApproachMarginM` first, then
+`kRampDownPermillePerSec`. The older `EV BOOT` fields (`bottle_mm`, `approach_mm`,
+`approach_ticks`, `contact_mm`, `contact_ticks`, `contact_permille`,
+`push_ramp`, `push_ceil_permille`, `stop_comp_mm`) and the live
+`fwd_phase=cruise|approach|contact_push|push_ramp` field remain unchanged.
+
+#### Bottle-approach calibration guide (AFTER electrical clearance only)
+
+One change at a time, one recorded run per question. Do not sweep parameters.
+
+1. **Measure the pusher contact geometry** (`kPusherContactLeadM`). With the
+   vehicle stationary and the official bottle on the rule mark, roll the MP
+   forward until the pusher first touches the bottle and record
+   `kPusherContactLeadM = bottleStartM - mpAtInitialTouchM`. Then make one run
+   with the shipped default profile enabled, `kApproachMarginM = 0.60 m`,
+   contact effort 180, and compare `EV approach_crossed ticks` with the
+   independently observed touch position (witness mark or video). This lead
+   changes only the *predicted* contact point.
+2. **Adjust approach distance and contact effort** (`kApproachMarginM`,
+   `kContactPushEffortPermille`, `kRampDownPermillePerSec`). Read
+   `EV approach_summary`:
+   * `contact_at_or_before=0` / `feasible=0` - effort was still high at
+     predicted contact: raise `kApproachMarginM` first, then the ramp rate.
+   * Contact effort reached but the bottle is struck too hard - lower
+     `kContactPushEffortPermille` (never below 50) or lengthen the margin.
+   * No movement after contact - raise contact effort in 20-permille steps and
+     stop if the run faults (`fault=no_encoder_progress`); a stall must never
+     become a surge.
+3. **Tune gradual pushing acceleration** (Strategy B, shipped default:
+   `kEnablePushRamp = true`, `kPushRampDelayAfterContactM`, `kPushRampSpanM`,
+   `kPushRampEffortCeilingPermille`, `kRampUpPermillePerSec`). Only after step 2
+   shows a stable, upright push at constant effort. Keep the ceiling at or below
+   `kEffortPermille`, keep the ramp rate low, and confirm in
+   `fwd_phase=push_ramp` telemetry that effort rises monotonically and stops at
+   the ceiling. An encoder threshold is never evidence that the bottle was
+   released or is upright.
+4. **Check the endpoint** (`kForwardStopCompensationM`). Run once with
+   compensation `0.00`, measure where the bottle's scoring reference finished
+   relative to the Bottle Line, set the compensation to that distance with the
+   sign above, and re-run once. Then check stopping accuracy (final MP relative
+   to the Target Point) and total run time; the reverse leg follows the
+   compensation automatically.
+5. **Competition-readiness gate and rollback.** Use the bottle profile only if
    electrical safety is cleared, baseline `distance-test` behavior is verified,
    physical runs consistently move the bottle past the Bottle Line upright with
    no unsafe heating/resets/faults, and stopping accuracy is preserved. If any
    gate is unmet before competition, retain the original flat-effort behavior:
    * *Config rollback:* set `kEnableBottleProfile = false` (and
-     `kEnablePushRamp = false`) in `src/standalone/DistanceTestSettings.h` and
-     rebuild `pio run -e distance-test`.
-   * *Full source rollback (`9bdec87`):*
-     `git checkout 9bdec87 -- lib/evcore/src/DistanceTest.h src/standalone/DistanceTestSettings.h src/standalone/DistanceTestMain.cpp`
+     `kEnablePushRamp = false`), and set `kForwardStopCompensationM = 0.0` in
+     `src/standalone/DistanceTestSettings.h`, then rebuild
+     `pio run -e distance-test`.
+   * *Full source rollback (`9bdec87`):* use a separate worktree rather than
+     checking out files in place; the current tree's test suite references
+     symbols that do not exist at `9bdec87`, so a partial checkout leaves a
+     tree that does not build its tests:
+     `git worktree add ../scioly-ev-9bdec87 9bdec87`
+     That tree builds independently; remove it with
+     `git worktree remove ../scioly-ev-9bdec87` when done.
+
+**Small run budget.** One electrical/wheels-up gate, one baseline flat-effort
+run, one contact-geometry run, one approach/effort run, one Strategy B run, one
+endpoint run and one confirmation run answer every question in this section.
+
+#### Legacy golden-trace regression
+
+`test/test_distance_legacy_golden/` contains trace tables generated from the
+actual `9bdec87` controller (the revision before the bottle profile). It covers
+the normal run at 300 and 900 permille, trigger qualification (boot-held, bounce,
+fresh press), forward and reverse no-progress faults, the hard drive timeout,
+a never-stable settle, an invalid configuration, terminal shutdown, and a run
+whose timers cross the `millis()` rollover. Each row carries its own inputs
+(offset, raw trigger, ticks) and the original outputs, so the table can be
+regenerated by replaying the input columns through the pinned revision and
+re-emitting the output columns; do that only when the baseline is deliberately
+re-pinned, and never edit a row to make a failure pass.
 
 ### C3. Calibrated competition firmware (`env:nano_r4-competition`, default)
 

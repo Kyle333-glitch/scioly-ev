@@ -71,36 +71,67 @@ constexpr ev::TournamentLevel kTournamentLevel =
 // value without a physical measurement.
 constexpr double kForwardStopMarginM = 0.0;
 
-// Motor effort in permille (1000 = full scale). Preserves the `9bdec87`
-// `distance-test` baseline (`900U`) so `kEnableBottleProfile = false` produces
-// the exact legacy command sequence. 900 is a nominal 3x increase over the
-// 300-permille production ceiling (`kPlannedMaxEffortPermille` in
-// `src/VehicleConfig.h`); actual speed and stopping distance at 900 are
-// unmeasured. After electrical root-cause clearance, consider lowering this to
-// `300U` for initial wheels-up and floor re-verification before using `900U`.
-constexpr uint16_t kEffortPermille = 900U;
+// Optional signed endpoint compensation, in metres, added to the forward leg
+// AND (through the derivation below) to the reverse leg. It is NOT
+// `kPusherContactLeadM`: the lead only predicts where the pusher first touches,
+// while this constant absorbs everything between the pusher face and the
+// bottle's scoring reference after the push (bottle radius, catcher shape,
+// rotation, slipping). Measure it, do not derive it from the lead.
+//
+//   * positive: the vehicle drives further past the Bottle Line, for a bottle
+//     that finished SHORT of it in the calibration run;
+//   * negative: the vehicle stops short of the Bottle Line, for a bottle that
+//     finished PAST it;
+//   * 0.00 (shipped default): the exact baseline leg lengths, no compensation.
+//
+// Bounded to one vehicle length (`+-0.80 m`, rule 3.d); the build fails if the
+// resulting legs are not both positive. Calibration: one run at 0.00, then set
+// this to the measured distance the bottle's reference finished from the Bottle
+// Line, with the sign above. See `docs/standalone-ev-operation.md`.
+constexpr double kForwardStopCompensationM = 0.0;
+
+// Motor effort in permille (1000 = full scale).
+//
+// Deliberate conservative configuration decision: this is the 300-permille
+// value the operator used previously, not a validated or electrically proven
+// safe setting. It is NOT a claim that 300 is safe - the RA4M1 overheating
+// cause is still unresolved - and it is NOT the historical `distance-test`
+// baseline, which was 900U. The controller's supported range is unchanged
+// (`ev::kDistanceTestMaxEffortPermille = 900U`), and the 900U configuration is
+// retained as a synthetic regression case in `test_distance_legacy_golden` and
+// `test_distance_bottle_profile`.
+//
+// Why 300: the production ceiling (`kPlannedMaxEffortPermille` in
+// `src/VehicleConfig.h`) is 300, so the first physical run of this diagnostic
+// now matches the only effort the vehicle layer is allowed to command. At 300
+// the optional profile's 180-permille contact effort and 220-permille push
+// ceiling remain internally valid (both <= normal effort).
+constexpr uint16_t kEffortPermille = 300U;
 
 // ---------------------------------------------------------------------------
-// Optional bottle-aware forward motion profile (DISABLED by default)
+// Bottle-aware forward motion profile (ENABLED by default: Strategy B)
 // ---------------------------------------------------------------------------
 //
 // When `kEnableBottleProfile` is `false`, the forward leg commands flat
 // `kEffortPermille` from start to `kForwardTargetTicks` (exact original
-// `distance-test` behavior).
+// `distance-test` behavior). That is the rollback configuration, not the
+// shipped one.
 //
-// When `kEnableBottleProfile` is `true`, the forward leg uses Strategy A by
-// default (`kEnablePushRamp = false`):
+// When `kEnableBottleProfile` is `true` (shipped default), the forward leg is:
 //   CRUISE (`kEffortPermille`)
 //     -> APPROACH (encoder-and-time-slewed deceleration before predicted contact)
-//     -> CONTACT_PUSH (gentle `kContactPushEffortPermille` push to forward stop)
+//     -> CONTACT_PUSH (gentle `kContactPushEffortPermille` push)
+//     -> PUSH_RAMP (only when `kEnablePushRamp`, the shipped default)
 //     -> FORWARD_BRAKING -> FORWARD_SETTLING -> reverse leg unchanged.
 //
 // Every physical dimension and effort below marked UNCALIBRATED is a safe
 // structural placeholder, NOT a physical measurement of this vehicle.
 
-// Master feature switch. Keep `false` to preserve baseline `distance-test`
-// behavior; set `true` only after electrical clearance and wheels-up check.
-constexpr bool kEnableBottleProfile = false;
+// Master feature switch. Shipped `true` so one trigger press on the electrically
+// cleared vehicle executes the complete bottle-aware profile with no laptop,
+// serial command, or calibration authorization. Set `false` to restore the
+// baseline flat-effort `distance-test` behavior.
+constexpr bool kEnableBottleProfile = true;
 
 // Set `true` only for a non-standard practice-course bottle placement; keep
 // `false` for official tournament-level placement from `kTournamentLevel`.
@@ -136,17 +167,22 @@ constexpr uint16_t kContactPushEffortPermille = 180U;
 // UNCALIBRATED: maximum rate of effort decrease during `APPROACH`, in
 // permille per second (`10 .. 5000`). Combined with the spatial ramp across
 // `kApproachMarginM` (spatial interpolation paces the drop over distance, while
-// this caps `|d(effort)/dt|`; `1200` allows a `900 -> 180` drop within `0.60 s`).
+// this caps `|d(effort)/dt|`; at the shipped `kEffortPermille = 300` a
+// `300 -> 180` drop needs `0.10 s`, and the old `900 -> 180` configuration would
+// need `0.60 s`). The approach diagnostics report whether the drop actually
+// completed before predicted contact.
 constexpr uint16_t kRampDownPermillePerSec = 1200U;
 
-// Optional conditional pushing ramp (Strategy B) - DISABLED by default.
+// Conditional pushing ramp (Strategy B) - ENABLED by default.
 //
 // WARNING: Passing the Bottle Start Point does NOT mean the bottle has been
 // released. Throughout the forward leg the pusher remains against the bottle,
 // and a motor encoder cannot detect whether the bottle is upright, leaning, or
-// lost. Keep `kEnablePushRamp = false` (Strategy A) unless physical runs prove
-// the mechanism safely captures and pushes the bottle at the higher ceiling.
-constexpr bool kEnablePushRamp = false;
+// lost. `true` is the requested shipped default for the pencil-triggered image;
+// it is not evidence that the mechanism safely captures and pushes the bottle at
+// the higher ceiling. Set `false` (Strategy A) as the rollback if physical runs
+// show the ramp is unsafe.
+constexpr bool kEnablePushRamp = true;
 
 // UNCALIBRATED: minimum travel past predicted contact held at
 // `kContactPushEffortPermille` before `PUSH_RAMP` may begin, in metres.
@@ -208,15 +244,17 @@ constexpr uint32_t kTargetTimeMs =
     static_cast<uint32_t>(kTargetTimeS * 1000.0 + 0.5);
 
 // Rule-derived leg distances, in metres. The forward leg runs from the Start
-// Point to the forward stop (Target Point + Bottle Line + margin); the reverse
-// leg is commanded back from the settled forward turnaround (Bottle Line +
-// margin). Forward travel during braking and settling is not subtracted, so the
-// final position is a measurement, not an absolute return-to-Target-Point
-// controller.
-constexpr double kForwardDistanceM =
-    kTargetDistanceM + kBottleLineDistanceM + kForwardStopMarginM;
-constexpr double kBackwardDistanceM =
-    kBottleLineDistanceM + kForwardStopMarginM;
+// Point to the forward stop (Target Point + Bottle Line + margin + optional
+// endpoint compensation); the reverse leg is the forward leg minus the Target
+// Distance, so the settled turnaround returns the Measurement Point to the
+// Target Point whatever the compensation is. Forward travel during braking and
+// settling is not subtracted, so the final position is a measurement, not an
+// absolute return-to-Target-Point controller.
+constexpr ev::DistanceTestLegTargets kLegTargets = ev::deriveDistanceTestLegTargets(
+    kTargetDistanceM, kBottleLineDistanceM, kForwardStopMarginM,
+    kForwardStopCompensationM);
+constexpr double kForwardDistanceM = kLegTargets.forwardDistanceM;
+constexpr double kBackwardDistanceM = kLegTargets.reverseDistanceM;
 
 // Event landmarks and derived leg distances converted to signed millimetres.
 // A positive value is required; the controller itself treats a zero reverse
@@ -229,6 +267,9 @@ constexpr int32_t kForwardDistanceMm =
     static_cast<int32_t>(kForwardDistanceM * 1000.0 + 0.5);
 constexpr int32_t kBackwardDistanceMm =
     static_cast<int32_t>(kBackwardDistanceM * 1000.0 + 0.5);
+constexpr int32_t kForwardStopCompensationMm = static_cast<int32_t>(
+    kForwardStopCompensationM * 1000.0 +
+    (kForwardStopCompensationM < 0.0 ? -0.5 : 0.5));
 
 // Preliminary rollout scale from `VehicleConfig.h`; edit it there, not here.
 constexpr double kDistancePerEncoderTickM =
@@ -289,6 +330,12 @@ static_assert(kBottleLineDistanceM >= ev::rules2027::kBottleLineDistanceMinM &&
                   kBottleLineDistanceM <= ev::rules2027::kBottleLineDistanceMaxM,
               "bottle line distance must be inside the event's 1.00-3.00 m range");
 static_assert(kForwardStopMarginM >= 0.0, "forward-stop margin cannot be negative");
+static_assert(kForwardStopCompensationM >= -ev::kDistanceTestMaxEndpointCompensationM &&
+                  kForwardStopCompensationM <= ev::kDistanceTestMaxEndpointCompensationM,
+              "forward-stop compensation must stay within one vehicle length");
+static_assert(kLegTargets.ok,
+              "rule landmarks plus the forward-stop compensation do not produce two "
+              "positive legs");
 static_assert(kForwardDistanceM > 0.0, "forward distance must be positive");
 static_assert(kBackwardDistanceM > 0.0, "backward distance must be positive");
 static_assert(kForwardDistanceMm > 0, "forward distance must be at least 1 mm");

@@ -954,8 +954,247 @@ void test_exact_decimal_and_tick_rounding_boundaries_behave_cleanly(void) {
         validProf, 300U, ev::kDistanceTestMaxTargetTicks + 1));
 }
 
+// 13. Approach diagnostics explain a contact effort that arrives late: the
+// temporal slew limit, not the spatial ramp, is what delayed it.
+void test_approach_diagnostics_report_late_contact_effort(void) {
+    const ev::BottleMotionProfileConfig profile =
+        ev::BottleMotionProfileConfig::conservativePush(1200, 1800, 180U, 300U);
+    ev::DistanceTestController controller(makeConfig(300U, 8000, 3000, profile));
+    qualifyAndStart(controller, 0U);
+
+    controller.update(200U, false, 1200);  // APPROACH entered at 300 permille
+    controller.update(300U, false, 1500);  // 270
+    controller.update(400U, false, 1799);  // 240
+    const ev::DistanceTestStep atContact = controller.update(500U, false, 1800);
+    TEST_ASSERT_EQUAL_INT(
+        static_cast<int>(ev::DistanceTestForwardPhase::CONTACT_PUSH),
+        static_cast<int>(atContact.forwardPhase));
+    TEST_ASSERT_EQUAL_UINT16(210U, atContact.output.magnitudePermille());
+    TEST_ASSERT_TRUE(atContact.predictedContactCrossedThisPass);
+
+    const ev::DistanceTestApproachDiagnostics& late = controller.approachDiagnostics();
+    TEST_ASSERT_TRUE(late.predictedContactCrossed);
+    TEST_ASSERT_EQUAL_INT32(1800, late.predictedContactTicks);
+    TEST_ASSERT_EQUAL_INT32(1800, late.predictedContactEncoderTicks);
+    TEST_ASSERT_EQUAL_UINT32(500U, late.predictedContactAtMs);
+    TEST_ASSERT_EQUAL_UINT16(210U, late.commandedEffortAtPredictedContactPermille);
+    TEST_ASSERT_FALSE(late.contactEffortReachedAtOrBeforePredictedContact);
+    TEST_ASSERT_FALSE(late.contactEffortReached);
+    TEST_ASSERT_TRUE(late.approachEntered);
+    TEST_ASSERT_EQUAL_INT32(1200, late.approachStartTicks);
+    TEST_ASSERT_EQUAL_UINT16(300U, late.effortAtApproachEntryPermille);
+    // 600 ticks over 300 ms is 2000 ticks/s. The intended 120-permille drop at
+    // 300 permille/s needs 400 ms but only 300 ms of approach travel existed.
+    TEST_ASSERT_TRUE(late.approachAverageRateValid);
+    TEST_ASSERT_EQUAL_INT32(2000, late.approachAverageTicksPerSec);
+    TEST_ASSERT_TRUE(late.approachFeasibilityAvailable);
+    TEST_ASSERT_EQUAL_INT32(400, late.requiredRampTimeMs);
+    TEST_ASSERT_EQUAL_INT32(300, late.availableApproachTimeMs);
+    TEST_ASSERT_TRUE(late.requiredRampTimeMs > late.availableApproachTimeMs);
+
+    // Contact effort arrives 100 ms after predicted contact, at the same
+    // encoder position (the vehicle was still short of any further progress).
+    const ev::DistanceTestStep lateEffort = controller.update(600U, false, 1800);
+    TEST_ASSERT_EQUAL_UINT16(180U, lateEffort.output.magnitudePermille());
+    TEST_ASSERT_FALSE(lateEffort.predictedContactCrossedThisPass);
+    TEST_ASSERT_TRUE(controller.approachDiagnostics().contactEffortReached);
+    TEST_ASSERT_EQUAL_UINT32(600U, controller.approachDiagnostics().contactEffortReachedAtMs);
+    TEST_ASSERT_EQUAL_INT32(1800, controller.approachDiagnostics().contactEffortReachedTicks);
+
+    // The summary survives the forward-stop transition (it is retained for the
+    // one-shot telemetry line) and is flagged exactly once, on that pass.
+    const ev::DistanceTestStep stopped = controller.update(620U, false, 8000);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ev::DistanceTestState::FORWARD_BRAKING),
+                          static_cast<int>(stopped.state));
+    TEST_ASSERT_TRUE(stopped.approachSummaryThisPass);
+    TEST_ASSERT_TRUE(controller.approachDiagnostics().predictedContactCrossed);
+    TEST_ASSERT_EQUAL_UINT32(600U, controller.approachDiagnostics().contactEffortReachedAtMs);
+}
+
+// 14. When the slew keeps up, the diagnostics say so: contact effort is
+// commanded exactly on the predicted-contact pass and feasibility is true.
+void test_approach_diagnostics_report_effort_reached_at_contact(void) {
+    const ev::BottleMotionProfileConfig profile =
+        ev::BottleMotionProfileConfig::conservativePush(1200, 1800, 180U, 1200U);
+    ev::DistanceTestController controller(makeConfig(300U, 8000, 3000, profile));
+    qualifyAndStart(controller, 0U);
+
+    controller.update(200U, false, 1200);  // 300
+    controller.update(300U, false, 1500);  // 240
+    controller.update(400U, false, 1799);  // 181
+    const ev::DistanceTestStep contact = controller.update(500U, false, 1800);
+    TEST_ASSERT_EQUAL_INT(
+        static_cast<int>(ev::DistanceTestForwardPhase::CONTACT_PUSH),
+        static_cast<int>(contact.forwardPhase));
+    TEST_ASSERT_EQUAL_UINT16(180U, contact.output.magnitudePermille());
+    TEST_ASSERT_TRUE(contact.predictedContactCrossedThisPass);
+
+    const ev::DistanceTestApproachDiagnostics& diag = controller.approachDiagnostics();
+    TEST_ASSERT_TRUE(diag.contactEffortReachedAtOrBeforePredictedContact);
+    TEST_ASSERT_TRUE(diag.contactEffortReached);
+    TEST_ASSERT_EQUAL_UINT32(500U, diag.contactEffortReachedAtMs);
+    TEST_ASSERT_EQUAL_UINT16(180U, diag.commandedEffortAtPredictedContactPermille);
+    TEST_ASSERT_TRUE(diag.approachFeasibilityAvailable);
+    TEST_ASSERT_EQUAL_INT32(100, diag.requiredRampTimeMs);  // 120 permille at 1200/s
+    TEST_ASSERT_EQUAL_INT32(300, diag.availableApproachTimeMs);
+    TEST_ASSERT_TRUE(diag.approachAverageRateValid);
+    TEST_ASSERT_EQUAL_INT32(2000, diag.approachAverageTicksPerSec);
+}
+
+// 15. The optional forward-stop endpoint compensation is independently
+// configurable, signed, validated, and derives the reverse leg from the forward
+// leg so the settled turnaround returns the Measurement Point to the Target
+// Point.
+void test_forward_stop_endpoint_compensation_derives_both_legs(void) {
+    const ev::DistanceTestLegTargets none =
+        ev::deriveDistanceTestLegTargets(5.0, 3.0, 0.0, 0.0);
+    TEST_ASSERT_TRUE(none.ok);
+    TEST_ASSERT_TRUE(std::fabs(none.forwardDistanceM - 8.0) < 1e-12);
+    TEST_ASSERT_TRUE(std::fabs(none.reverseDistanceM - 3.0) < 1e-12);
+
+    const ev::DistanceTestLegTargets positive =
+        ev::deriveDistanceTestLegTargets(5.0, 3.0, 0.0, 0.15);
+    TEST_ASSERT_TRUE(positive.ok);
+    TEST_ASSERT_TRUE(std::fabs(positive.forwardDistanceM - 8.15) < 1e-12);
+    TEST_ASSERT_TRUE(std::fabs(positive.reverseDistanceM - 3.15) < 1e-12);
+
+    const ev::DistanceTestLegTargets negative =
+        ev::deriveDistanceTestLegTargets(5.0, 3.0, 0.0, -0.25);
+    TEST_ASSERT_TRUE(negative.ok);
+    TEST_ASSERT_TRUE(std::fabs(negative.forwardDistanceM - 7.75) < 1e-12);
+    TEST_ASSERT_TRUE(std::fabs(negative.reverseDistanceM - 2.75) < 1e-12);
+
+    // A margin and a compensation can be nonzero together; the reverse leg stays
+    // forward minus the Target Distance in every case.
+    const ev::DistanceTestLegTargets mixed =
+        ev::deriveDistanceTestLegTargets(5.0, 3.0, 0.10, -0.05);
+    TEST_ASSERT_TRUE(mixed.ok);
+    TEST_ASSERT_TRUE(std::fabs(mixed.forwardDistanceM - 8.05) < 1e-12);
+    TEST_ASSERT_TRUE(std::fabs(mixed.reverseDistanceM - 3.05) < 1e-12);
+
+    // Range, sign and degenerate-geometry validation.
+    TEST_ASSERT_FALSE(ev::deriveDistanceTestLegTargets(5.0, 3.0, 0.0, 0.8000001).ok);
+    TEST_ASSERT_FALSE(ev::deriveDistanceTestLegTargets(5.0, 3.0, 0.0, -0.8000001).ok);
+    TEST_ASSERT_FALSE(ev::deriveDistanceTestLegTargets(5.0, 3.0, -0.01, 0.0).ok);
+    TEST_ASSERT_FALSE(ev::deriveDistanceTestLegTargets(1.0, 0.1, 0.0, -0.8).ok);
+    TEST_ASSERT_FALSE(ev::deriveDistanceTestLegTargets(0.0, 3.0, 0.0, 0.0).ok);
+    TEST_ASSERT_FALSE(ev::deriveDistanceTestLegTargets(5.0, 0.0, 0.0, 0.0).ok);
+    TEST_ASSERT_FALSE(ev::deriveDistanceTestLegTargets(std::nan(""), 3.0, 0.0, 0.0).ok);
+
+    // Millimetre tick conversion (1.0 mm/tick fixture) of the compensated legs.
+    TEST_ASSERT_EQUAL_INT32(8150, ev::detail::metresToTicksConstexpr(positive.forwardDistanceM, 0.001));
+    TEST_ASSERT_EQUAL_INT32(3150, ev::detail::metresToTicksConstexpr(positive.reverseDistanceM, 0.001));
+    TEST_ASSERT_EQUAL_INT32(7750, ev::detail::metresToTicksConstexpr(negative.forwardDistanceM, 0.001));
+    TEST_ASSERT_EQUAL_INT32(2750, ev::detail::metresToTicksConstexpr(negative.reverseDistanceM, 0.001));
+    TEST_ASSERT_EQUAL_INT32(8001, ev::detail::metresToTicksConstexpr(8.0005, 0.001));
+
+    // A compensated forward distance still builds a valid bottle profile.
+    ev::BottleProfileGeometryInputs longer = validRegionalInputs(true, false);
+    longer.forwardDistanceM = positive.forwardDistanceM;
+    TEST_ASSERT_TRUE(ev::buildBottleMotionProfile(longer).ok);
+    ev::BottleProfileGeometryInputs shorter = validRegionalInputs(true, false);
+    shorter.forwardDistanceM = negative.forwardDistanceM;
+    TEST_ASSERT_TRUE(ev::buildBottleMotionProfile(shorter).ok);
+}
+
+// 16. Strategy B: the push-effort ramp begins only after gentle contact effort
+// is held, rises gradually, respects the configured ceiling, and never starts
+// merely because the predicted-contact or bottle-start position was passed.
+void test_strategy_b_ramp_is_gradual_bounded_and_after_contact(void) {
+    const ev::BottleMotionProfileConfig profile =
+        ev::BottleMotionProfileConfig::pushWithBoundedRamp(1200, 1800, 180U, 1000U,
+                                                           2300, 1000, 240U, 120U);
+    ev::DistanceTestController controller(makeConfig(300U, 8000, 3000, profile));
+    qualifyAndStart(controller, 0U);
+
+    controller.update(200U, false, 1200);  // APPROACH
+    controller.update(300U, false, 1500);  // 240
+    controller.update(400U, false, 1799);  // 181
+    const ev::DistanceTestStep contact = controller.update(500U, false, 1800);
+    TEST_ASSERT_EQUAL_INT(
+        static_cast<int>(ev::DistanceTestForwardPhase::CONTACT_PUSH),
+        static_cast<int>(contact.forwardPhase));
+    TEST_ASSERT_EQUAL_UINT16(180U, contact.output.magnitudePermille());
+
+    // Past the Bottle Start Point (1800 ticks) but before the configured hold
+    // distance: still gentle contact effort, no ramp.
+    const ev::DistanceTestStep held = controller.update(520U, false, 2100);
+    TEST_ASSERT_EQUAL_INT(
+        static_cast<int>(ev::DistanceTestForwardPhase::CONTACT_PUSH),
+        static_cast<int>(held.forwardPhase));
+    TEST_ASSERT_EQUAL_UINT16(180U, held.output.magnitudePermille());
+
+    const ev::DistanceTestStep rampStart = controller.update(540U, false, 2300);
+    TEST_ASSERT_EQUAL_INT(
+        static_cast<int>(ev::DistanceTestForwardPhase::PUSH_RAMP),
+        static_cast<int>(rampStart.forwardPhase));
+    TEST_ASSERT_EQUAL_UINT16(180U, rampStart.output.magnitudePermille());
+
+    uint16_t previous = rampStart.output.magnitudePermille();
+    uint32_t tMs = 540U;
+    int32_t ticks = 2300;
+    for (int i = 0; i < 85; ++i) {
+        tMs += 20U;
+        ticks += 20;
+        const ev::DistanceTestStep step = controller.update(tMs, false, ticks);
+        TEST_ASSERT_EQUAL_INT(
+            static_cast<int>(ev::DistanceTestForwardPhase::PUSH_RAMP),
+            static_cast<int>(step.forwardPhase));
+        const uint16_t effort = step.output.magnitudePermille();
+        TEST_ASSERT_TRUE(effort >= previous);                 // gradual, never surging
+        TEST_ASSERT_TRUE(static_cast<uint32_t>(effort - previous) <= 3U);  // <= 120/s at 20 ms
+        TEST_ASSERT_TRUE(effort <= 240U);                     // configured ceiling
+        TEST_ASSERT_TRUE(effort <= 300U);                     // normal effort cap
+        previous = effort;
+    }
+    TEST_ASSERT_EQUAL_UINT16(240U, previous);
+}
+
+// 17. The shipped conservative effort configuration (300 normal, 180 contact,
+// 220 push ceiling) is internally valid, and the historical 900 configuration
+// still builds as a synthetic case.
+void test_shipped_conservative_efforts_and_900_case_are_valid(void) {
+    ev::BottleProfileGeometryInputs shipped = validRegionalInputs(true, true);
+    shipped.normalEffortPermille = 300U;             // kEffortPermille
+    shipped.contactPushEffortPermille = 180U;        // kContactPushEffortPermille
+    shipped.pushRampEffortCeilingPermille = 220U;    // kPushRampEffortCeilingPermille
+    shipped.rampDownPermillePerSec = 1200U;
+    shipped.forwardDistanceM = 8.0;
+    shipped.pusherContactLeadM = 0.0;
+    shipped.approachMarginM = 0.6;
+    shipped.pushRampDelayAfterContactM = 0.5;
+    shipped.pushRampSpanM = 1.0;
+    const ev::BottleMotionProfileBuildResult shippedBuilt =
+        ev::buildBottleMotionProfile(shipped);
+    TEST_ASSERT_TRUE(shippedBuilt.ok);
+    TEST_ASSERT_TRUE(shippedBuilt.profile.enabled);
+    TEST_ASSERT_TRUE(shippedBuilt.profile.contactPushEffortPermille <= 300U);
+    TEST_ASSERT_TRUE(shippedBuilt.profile.pushRampEffortCeilingPermille <= 300U);
+    TEST_ASSERT_TRUE(shippedBuilt.profile.pushRampEffortCeilingPermille >=
+                     shippedBuilt.profile.contactPushEffortPermille);
+    // The 300 -> 180 drop needs only 100 ms at 1200 permille/s.
+    TEST_ASSERT_TRUE((300U - shippedBuilt.profile.contactPushEffortPermille) * 1000U /
+                         shippedBuilt.profile.rampDownPermillePerSec <=
+                     600U);
+
+    ev::BottleProfileGeometryInputs historical = shipped;
+    historical.normalEffortPermille = 900U;  // the retained synthetic regression case
+    historical.rampDownPermillePerSec = 1200U;
+    const ev::BottleMotionProfileBuildResult historicalBuilt =
+        ev::buildBottleMotionProfile(historical);
+    TEST_ASSERT_TRUE(historicalBuilt.ok);
+    TEST_ASSERT_TRUE(historicalBuilt.profile.pushRampEffortCeilingPermille <= 900U);
+    TEST_ASSERT_TRUE(ev::distanceTestConfigValid(
+        makeConfig(900U, 8000, 3000, historicalBuilt.profile)));
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
+    RUN_TEST(test_approach_diagnostics_report_late_contact_effort);
+    RUN_TEST(test_approach_diagnostics_report_effort_reached_at_contact);
+    RUN_TEST(test_forward_stop_endpoint_compensation_derives_both_legs);
+    RUN_TEST(test_strategy_b_ramp_is_gradual_bounded_and_after_contact);
+    RUN_TEST(test_shipped_conservative_efforts_and_900_case_are_valid);
     RUN_TEST(test_disabled_profile_matches_legacy_controller_step_for_step);
     RUN_TEST(test_tournament_level_bottle_positions_and_custom_override);
     RUN_TEST(test_contact_prediction_uses_vehicle_pusher_offset);

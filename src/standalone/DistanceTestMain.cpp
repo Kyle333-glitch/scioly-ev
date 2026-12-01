@@ -36,6 +36,18 @@
 //   result is a diagnostic measurement of that scale, not evidence that the
 //   competition image is calibrated.
 //
+// Arming
+//
+//   There is no arm command, no serial/host authorization and no production
+//   calibration gate on this path. The complete sequence is: `setup()`
+//   de-energizes the driver and calls `begin()` (INITIALIZING); the trigger must
+//   be observed stably released; one fresh debounced press starts the forward
+//   leg. `VehicleRuntime`, the competition state machine, calibration provenance
+//   and the run execution plan are not called by this image, so none of their
+//   readiness gates can hold it. The only precondition left is
+//   `ev::distanceTestConfigValid(kConfig)`, a compile-time-checked configuration
+//   validity test - not a calibration or hardware-verification record.
+//
 // Safety
 //
 //   The motor driver is de-energized first at boot, remains disabled until a
@@ -127,7 +139,8 @@ void diagStageBootLine() {
         working, ev::kSerialLineBufferBytes,
         "EV BOOT fw=%s rev=%s dirty=%d variant=%s target_mm=%lu "
         "bottle_line_mm=%lu forward_mm=%lu forward_ticks=%ld "
-        "backward_mm=%lu backward_ticks=%ld scale_um_tick=%lu effort_permille=%u "
+        "backward_mm=%lu backward_ticks=%ld stop_comp_mm=%ld scale_um_tick=%lu "
+        "effort_permille=%u "
         "target_time_ms=%lu brake_ms=%lu settle_ms=%lu settle_timeout_ms=%lu "
         "progress_ms=%lu timeout_ms=%lu bottle_prof=%d bottle_mm=%ld "
         "approach_mm=%ld approach_ticks=%ld contact_mm=%ld contact_ticks=%ld "
@@ -140,7 +153,8 @@ void diagStageBootLine() {
         static_cast<unsigned long>(kForwardDistanceMm),
         static_cast<long>(kForwardTargetTicks),
         static_cast<unsigned long>(kBackwardDistanceMm),
-        static_cast<long>(kReverseTargetTicks), kScaleMicrometresPerTick,
+        static_cast<long>(kReverseTargetTicks),
+        static_cast<long>(kForwardStopCompensationMm), kScaleMicrometresPerTick,
         static_cast<unsigned>(kEffortPermille),
         static_cast<unsigned long>(kTargetTimeMs),
         static_cast<unsigned long>(kBrakeDurationMs),
@@ -157,6 +171,69 @@ void diagStageBootLine() {
         static_cast<unsigned>(kBottleProfile.contactPushEffortPermille),
         kBottleProfile.enablePushRamp ? 1 : 0,
         static_cast<unsigned>(kBottleProfile.pushRampEffortCeilingPermille));
+    diagStageLine(written);
+}
+
+// One-shot line when the encoder first reaches the configured PREDICTED contact
+// threshold. "Predicted" is deliberate: this is a geometry threshold, not an
+// observation that the bottle was touched, and commanded effort is not speed.
+void diagStageApproachCrossLine(void) {
+    const ev::DistanceTestApproachDiagnostics& diag =
+        controllerRef().approachDiagnostics();
+    char* working = evhw::serialTransport::port().workingBuffer();
+    const int written = std::snprintf(
+        working, ev::kSerialLineBufferBytes,
+        "EV approach_crossed predicted_ticks=%ld predicted_mm=%ld at_ms=%lu ticks=%ld "
+        "commanded_permille=%u contact_at_or_before=%d contact_permille=%u "
+        "approach_entry_ms=%lu entry_ticks=%ld entry_permille=%u avg_ticks_s=%ld "
+        "avg_valid=%d feasible=%d required_ms=%ld available_ms=%ld",
+        static_cast<long>(diag.predictedContactTicks),
+        static_cast<long>(kPredictedContactDistanceMm),
+        static_cast<unsigned long>(diag.predictedContactAtMs),
+        static_cast<long>(diag.predictedContactEncoderTicks),
+        static_cast<unsigned>(diag.commandedEffortAtPredictedContactPermille),
+        diag.contactEffortReachedAtOrBeforePredictedContact ? 1 : 0,
+        static_cast<unsigned>(kBottleProfile.contactPushEffortPermille),
+        static_cast<unsigned long>(diag.approachEnteredAtMs),
+        static_cast<long>(diag.approachStartTicks),
+        static_cast<unsigned>(diag.effortAtApproachEntryPermille),
+        static_cast<long>(diag.approachAverageTicksPerSec),
+        diag.approachAverageRateValid ? 1 : 0,
+        diag.approachFeasibilityAvailable ? 1 : 0,
+        static_cast<long>(diag.requiredRampTimeMs),
+        static_cast<long>(diag.availableApproachTimeMs));
+    diagStageLine(written);
+}
+
+// One-shot line when the forward leg ends. This is the retained summary: it is
+// printed once, not every control pass, and it is the one line to record when
+// tuning approach distance, ramp-down rate, or contact effort.
+void diagStageApproachSummaryLine(const ev::DistanceTestStep& step) {
+    const ev::DistanceTestApproachDiagnostics& diag =
+        controllerRef().approachDiagnostics();
+    char* working = evhw::serialTransport::port().workingBuffer();
+    const int written = std::snprintf(
+        working, ev::kSerialLineBufferBytes,
+        "EV approach_summary end=%s crossed=%d predicted_ticks=%ld predicted_mm=%ld "
+        "crossed_ms=%lu crossed_ticks=%ld commanded_permille=%u contact_at_or_before=%d "
+        "contact_permille=%u contact_reached=%d contact_ms=%lu contact_ticks=%ld "
+        "avg_ticks_s=%ld avg_valid=%d feasible=%d required_ms=%ld available_ms=%ld",
+        ev::distanceTestStateName(step.state), diag.predictedContactCrossed ? 1 : 0,
+        static_cast<long>(diag.predictedContactTicks),
+        static_cast<long>(kPredictedContactDistanceMm),
+        static_cast<unsigned long>(diag.predictedContactAtMs),
+        static_cast<long>(diag.predictedContactEncoderTicks),
+        static_cast<unsigned>(diag.commandedEffortAtPredictedContactPermille),
+        diag.contactEffortReachedAtOrBeforePredictedContact ? 1 : 0,
+        static_cast<unsigned>(kBottleProfile.contactPushEffortPermille),
+        diag.contactEffortReached ? 1 : 0,
+        static_cast<unsigned long>(diag.contactEffortReachedAtMs),
+        static_cast<long>(diag.contactEffortReachedTicks),
+        static_cast<long>(diag.approachAverageTicksPerSec),
+        diag.approachAverageRateValid ? 1 : 0,
+        diag.approachFeasibilityAvailable ? 1 : 0,
+        static_cast<long>(diag.requiredRampTimeMs),
+        static_cast<long>(diag.availableApproachTimeMs));
     diagStageLine(written);
 }
 
@@ -260,6 +337,18 @@ void loop() {
 
     digitalWrite(LED_BUILTIN,
                  ev::standaloneIndicatorLedOn(step.indicator, nowMs) ? HIGH : LOW);
+
+    // One-shot calibration lines for the optional profile. They are staged to the
+    // transport and pumped on the next pass, so they never block the control loop
+    // or repeat every cycle.
+    if (static_cast<bool>(Serial) && kBottleProfile.enabled) {
+        if (step.predictedContactCrossedThisPass) {
+            diagStageApproachCrossLine();
+        }
+        if (step.approachSummaryThisPass) {
+            diagStageApproachSummaryLine(step);
+        }
+    }
 
     evhw::serialTransport::port().pump();
     if (static_cast<uint32_t>(nowMs - diagLastReportMs) >= kDiagStatusPeriodMs) {

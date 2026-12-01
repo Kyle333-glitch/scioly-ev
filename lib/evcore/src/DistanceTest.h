@@ -62,6 +62,10 @@ constexpr uint16_t kDistanceTestMinRampRatePermillePerSec = 10U;
 constexpr uint16_t kDistanceTestMaxRampRatePermillePerSec = 5000U;
 constexpr uint32_t kDistanceTestEffortSlewPeriodMs = 20U;
 constexpr double kDistanceTestMaxVehicleLengthM = 0.80;  // rule 3.d: max 80.0 cm
+// Largest magnitude accepted for the optional forward-stop endpoint
+// compensation. A pusher/bottle offset cannot exceed the vehicle's own length,
+// so anything larger is a configuration error rather than a calibration.
+constexpr double kDistanceTestMaxEndpointCompensationM = kDistanceTestMaxVehicleLengthM;
 constexpr uint32_t kDistanceTestMaxBrakeDurationMs = 2000U;
 constexpr uint32_t kDistanceTestMaxSettleStableMs = 2000U;
 constexpr uint32_t kDistanceTestMaxSettleTimeoutMs = 5000U;
@@ -106,6 +110,57 @@ inline const char* distanceTestForwardPhaseName(DistanceTestForwardPhase phase) 
     }
     return "?";
 }
+
+// Compact retained summary of one optional-profile forward leg.
+//
+// It exists because `APPROACH` is bounded by BOTH spatial interpolation and a
+// temporal slew limit: the vehicle can reach the predicted contact tick before
+// the commanded effort has finished dropping to `contactPushEffortPermille`,
+// and the ordinary status line cannot show that. It is a few dozen bytes, not a
+// trace buffer, and it is populated only while the bottle profile is enabled.
+//
+// What these values are, exactly:
+//
+//   * `predictedContactTicks` / `predictedContactAtMs` /
+//     `predictedContactEncoderTicks` - the configured PREDICTED contact
+//     threshold and the first pass whose encoder count reached it. This is a
+//     position derived from pusher geometry and the rule Bottle Start Point; it
+//     is never an observation that the bottle was touched.
+//   * `commandedEffortAtPredictedContactPermille` - the effort commanded on that
+//     pass. Commanded effort is not speed and not torque.
+//   * `contactEffortReachedAtOrBeforePredictedContact` - true when that commanded
+//     effort was already at or below the configured gentle effort.
+//   * `contactEffortReachedAtMs` / `contactEffortReachedTicks` - when the gentle
+//     effort was first commanded, if it was not reached by predicted contact.
+//   * `approachAverageTicksPerSec` - average encoder rate over the traversed
+//     part of the approach, from ticks and elapsed time. It is an average, not
+//     the approach-entry speed, and not a velocity estimate.
+//   * `approachFeasibilityAvailable`, `requiredRampTimeMs`,
+//     `availableApproachTimeMs` - an illustrative EX-POST arithmetic check: the
+//     time the intended effort drop needs at the configured ramp-down rate,
+//     against the time the approach actually took at the observed average rate.
+//     It explains a late arrival; it neither predicts one nor models motor or
+//     drivetrain dynamics.
+struct DistanceTestApproachDiagnostics {
+    int32_t predictedContactTicks = 0;
+    bool predictedContactCrossed = false;
+    uint32_t predictedContactAtMs = 0;
+    int32_t predictedContactEncoderTicks = 0;
+    uint16_t commandedEffortAtPredictedContactPermille = 0;
+    bool contactEffortReachedAtOrBeforePredictedContact = false;
+    bool contactEffortReached = false;
+    uint32_t contactEffortReachedAtMs = 0;
+    int32_t contactEffortReachedTicks = 0;
+    bool approachEntered = false;
+    uint32_t approachEnteredAtMs = 0;
+    int32_t approachStartTicks = 0;
+    uint16_t effortAtApproachEntryPermille = 0;
+    bool approachAverageRateValid = false;
+    int32_t approachAverageTicksPerSec = 0;
+    bool approachFeasibilityAvailable = false;
+    int32_t requiredRampTimeMs = 0;
+    int32_t availableApproachTimeMs = 0;
+};
 
 // Optional encoder-and-time-bounded forward effort profile for bottle approach
 // and controlled pushing. Disabled by default (`enabled = false`).
@@ -366,6 +421,89 @@ constexpr int32_t floorTicksAtLeastOne(double distanceM, double scaleM) {
 }
 
 }  // namespace detail
+
+// ---------------------------------------------------------------------------
+// Forward stop and reverse leg from the rule landmarks
+// ---------------------------------------------------------------------------
+//
+// The forward stop is a Measurement Point (MP) position. The bottle's scoring
+// reference is neither the MP nor necessarily the pusher face: it sits on the
+// bottle, offset from the pusher face by the initial-contact geometry, and that
+// offset can change while the bottle is pushed (bottle radius, catcher shape,
+// rotation, slipping). So the MP travel that places the bottle's scoring
+// reference on the Bottle Line is a single measured constant - it is NOT
+// `kPusherContactLeadM`, which only predicts where the pusher first touches:
+//
+//   forwardDistanceM = TargetDistance + BottleLineDistance
+//                      + forwardStopMarginM + endpointCompensationM
+//   reverseDistanceM = forwardDistanceM - TargetDistance
+//
+// `endpointCompensationM` is signed and independently configurable:
+// positive drives the MP further past the Bottle Line (the bottle finished
+// short in the calibration run); negative stops short of it (the bottle
+// finished past the line). Zero is the shipped default and reproduces the
+// original forward/reverse leg lengths exactly.
+//
+// The reverse leg is derived from the forward leg minus the Target Distance, so
+// the settled turnaround returns the MP to the Target Point whatever the
+// compensation is. It is never derived independently, which is what keeps the
+// two legs consistent when the forward stop moves.
+//
+// This function validates the arithmetic relationship, not the physics: a legal
+// value can still be the wrong calibration.
+struct DistanceTestLegTargets {
+    constexpr DistanceTestLegTargets(bool ok_, double forwardDistanceM_,
+                                     double reverseDistanceM_)
+        : ok(ok_), forwardDistanceM(forwardDistanceM_), reverseDistanceM(reverseDistanceM_) {}
+
+    bool ok;
+    double forwardDistanceM;
+    double reverseDistanceM;
+};
+
+namespace detail {
+
+constexpr double forwardLegDistanceM(double targetDistanceM, double bottleLineDistanceM,
+                                     double forwardStopMarginM,
+                                     double endpointCompensationM) {
+    return targetDistanceM + bottleLineDistanceM + forwardStopMarginM +
+           endpointCompensationM;
+}
+
+constexpr bool legTargetsAcceptable(double targetDistanceM, double bottleLineDistanceM,
+                                    double forwardStopMarginM,
+                                    double endpointCompensationM) {
+    return isFiniteDouble(targetDistanceM) && isFiniteDouble(bottleLineDistanceM) &&
+           isFiniteDouble(forwardStopMarginM) && isFiniteDouble(endpointCompensationM) &&
+           targetDistanceM > 0.0 && bottleLineDistanceM > 0.0 &&
+           forwardStopMarginM >= 0.0 &&
+           absDouble(endpointCompensationM) <= kDistanceTestMaxEndpointCompensationM &&
+           forwardLegDistanceM(targetDistanceM, bottleLineDistanceM, forwardStopMarginM,
+                               endpointCompensationM) > 0.0 &&
+           forwardLegDistanceM(targetDistanceM, bottleLineDistanceM, forwardStopMarginM,
+                               endpointCompensationM) -
+                   targetDistanceM >
+               0.0;
+}
+
+}  // namespace detail
+
+constexpr DistanceTestLegTargets deriveDistanceTestLegTargets(
+    double targetDistanceM, double bottleLineDistanceM, double forwardStopMarginM,
+    double endpointCompensationM) {
+    return detail::legTargetsAcceptable(targetDistanceM, bottleLineDistanceM,
+                                        forwardStopMarginM, endpointCompensationM)
+               ? DistanceTestLegTargets(
+                     true,
+                     detail::forwardLegDistanceM(targetDistanceM, bottleLineDistanceM,
+                                                 forwardStopMarginM,
+                                                 endpointCompensationM),
+                     detail::forwardLegDistanceM(targetDistanceM, bottleLineDistanceM,
+                                                 forwardStopMarginM,
+                                                 endpointCompensationM) -
+                         targetDistanceM)
+               : DistanceTestLegTargets(false, 0.0, 0.0);
+}
 
 struct BottleProfileGeometryInputs {
     constexpr BottleProfileGeometryInputs(
@@ -728,6 +866,12 @@ struct DistanceTestStep {
     bool reverseTargetReachedThisPass = false;
     bool finishedThisPass = false;
     bool faultedThisPass = false;
+    // One-pass edge: the encoder first reached the configured predicted-contact
+    // threshold. Print the retained summary once, not every pass.
+    bool predictedContactCrossedThisPass = false;
+    // One-pass edge: the forward leg ended (target reached or faulted). The
+    // retained approach summary is complete and worth printing once.
+    bool approachSummaryThisPass = false;
 };
 
 class DistanceTestController {
@@ -741,6 +885,11 @@ public:
     DistanceTestForwardPhase forwardPhase() const { return forwardPhase_; }
     DistanceTestFault fault() const { return fault_; }
     const StartTriggerDetector& trigger() const { return trigger_; }
+    // Retained summary of the most recent forward leg. Meaningful only while
+    // the bottle profile is enabled; zero-initialized otherwise.
+    const DistanceTestApproachDiagnostics& approachDiagnostics() const {
+        return approachDiagnostics_;
+    }
     // Tick count captured when the reverse leg began. Meaningful only once the
     // controller has entered REVERSE_DRIVING; zero before that.
     int32_t reverseStartTicks() const { return reverseStartTicks_; }
@@ -757,6 +906,9 @@ public:
         lastSettleChangeAtMs_ = nowMs;
         settleTicks_ = 0;
         reverseStartTicks_ = 0;
+        approachDiagnostics_ = DistanceTestApproachDiagnostics();
+        predictedContactCrossedThisPass_ = false;
+        approachSummaryThisPass_ = false;
         resetForwardProfile(nowMs);
         if (!distanceTestConfigValid(config_)) {
             state_ = DistanceTestState::FAULT;
@@ -779,11 +931,16 @@ public:
         lastSettleChangeAtMs_ = 0U;
         settleTicks_ = 0;
         reverseStartTicks_ = 0;
+        approachDiagnostics_ = DistanceTestApproachDiagnostics();
+        predictedContactCrossedThisPass_ = false;
+        approachSummaryThisPass_ = false;
         resetForwardProfile(0U);
     }
 
     DistanceTestStep update(uint32_t nowMs, bool rawTriggerActive, int32_t encoderTicks) {
         DistanceTestStep step;
+        predictedContactCrossedThisPass_ = false;
+        approachSummaryThisPass_ = false;
 
         if (!distanceTestConfigValid(config_)) {
             if (state_ != DistanceTestState::FAULT) {
@@ -840,6 +997,7 @@ public:
                     resetForwardProfile(nowMs);
                     phaseEnteredAtMs_ = nowMs;
                     step.forwardTargetReachedThisPass = true;
+                    approachSummaryThisPass_ = true;
                 } else {
                     if (encoderTicks > lastProgressTicks_) {
                         lastProgressTicks_ = encoderTicks;
@@ -936,6 +1094,8 @@ public:
         step.fault = fault_;
         step.output = currentOutput();
         step.indicator = indicatorState();
+        step.predictedContactCrossedThisPass = predictedContactCrossedThisPass_;
+        step.approachSummaryThisPass = approachSummaryThisPass_;
         return step;
     }
 
@@ -988,6 +1148,9 @@ public:
 
 private:
     void latchFault(DistanceTestFault fault, DistanceTestStep& step) {
+        if (state_ == DistanceTestState::FORWARD_DRIVING) {
+            approachSummaryThisPass_ = true;
+        }
         state_ = DistanceTestState::FAULT;
         fault_ = fault;
         resetForwardProfile(0U);
@@ -1008,8 +1171,10 @@ private:
     void startForwardProfile(uint32_t nowMs) {
         peakForwardTicks_ = 0;
         contactEffortReachedTicks_ = 0;
+        contactEffortReachedAtMs_ = 0U;
         lastEffortUpdateAtMs_ = nowMs;
         effortSlewRemainderPermilleMs_ = 0U;
+        approachDiagnostics_ = DistanceTestApproachDiagnostics();
         currentForwardEffortPermille_ = config_.effortPermille;
         if (!config_.bottleProfile.enabled) {
             forwardPhase_ = DistanceTestForwardPhase::CONSTANT;
@@ -1019,8 +1184,15 @@ private:
         }
         forwardPhase_ = DistanceTestForwardPhase::CRUISE;
         pushRampEntryTicks_ = config_.bottleProfile.pushRampStartTicks;
+        approachDiagnostics_.predictedContactTicks =
+            config_.bottleProfile.predictedContactTicks;
         contactEffortReached_ =
             (config_.effortPermille <= config_.bottleProfile.contactPushEffortPermille);
+        if (contactEffortReached_) {
+            approachDiagnostics_.contactEffortReached = true;
+            approachDiagnostics_.contactEffortReachedAtMs = nowMs;
+            approachDiagnostics_.contactEffortReachedTicks = 0;
+        }
     }
 
     void updateForwardProfile(uint32_t nowMs, int32_t encoderTicks) {
@@ -1040,6 +1212,11 @@ private:
             forwardPhase_ = DistanceTestForwardPhase::APPROACH;
             lastEffortUpdateAtMs_ = nowMs;
             effortSlewRemainderPermilleMs_ = 0U;
+            approachDiagnostics_.approachEntered = true;
+            approachDiagnostics_.approachEnteredAtMs = nowMs;
+            approachDiagnostics_.approachStartTicks = peakForwardTicks_;
+            approachDiagnostics_.effortAtApproachEntryPermille =
+                currentForwardEffortPermille_;
         }
         if (forwardPhase_ == DistanceTestForwardPhase::APPROACH &&
             peakForwardTicks_ >= bp.predictedContactTicks) {
@@ -1184,6 +1361,48 @@ private:
             currentForwardEffortPermille_ <= bp.contactPushEffortPermille) {
             contactEffortReached_ = true;
             contactEffortReachedTicks_ = peakForwardTicks_;
+            contactEffortReachedAtMs_ = nowMs;
+            approachDiagnostics_.contactEffortReached = true;
+            approachDiagnostics_.contactEffortReachedAtMs = nowMs;
+            approachDiagnostics_.contactEffortReachedTicks = peakForwardTicks_;
+        }
+
+        // Recorded after the slew and clamp above, so the captured effort is the
+        // value this pass actually commands. Evaluated once per forward leg.
+        if (!approachDiagnostics_.predictedContactCrossed &&
+            peakForwardTicks_ >= bp.predictedContactTicks) {
+            recordPredictedContactCrossing(nowMs);
+            predictedContactCrossedThisPass_ = true;
+        }
+    }
+
+    void recordPredictedContactCrossing(uint32_t nowMs) {
+        DistanceTestApproachDiagnostics& diag = approachDiagnostics_;
+        diag.predictedContactCrossed = true;
+        diag.predictedContactAtMs = nowMs;
+        diag.predictedContactEncoderTicks = peakForwardTicks_;
+        diag.commandedEffortAtPredictedContactPermille = currentForwardEffortPermille_;
+        diag.contactEffortReachedAtOrBeforePredictedContact = contactEffortReached_;
+
+        const uint32_t approachMs =
+            static_cast<uint32_t>(nowMs - diag.approachEnteredAtMs);
+        const int32_t traversedTicks = peakForwardTicks_ - diag.approachStartTicks;
+        if (diag.approachEntered && approachMs > 0U && traversedTicks > 0) {
+            diag.approachAverageRateValid = true;
+            diag.approachAverageTicksPerSec = static_cast<int32_t>(
+                (static_cast<int64_t>(traversedTicks) * 1000) / approachMs);
+        }
+
+        const uint16_t entryEffortPermille = diag.effortAtApproachEntryPermille;
+        const uint16_t contactEffortPermille =
+            config_.bottleProfile.contactPushEffortPermille;
+        if (diag.approachEntered && entryEffortPermille > contactEffortPermille &&
+            config_.bottleProfile.rampDownPermillePerSec > 0U) {
+            diag.approachFeasibilityAvailable = true;
+            diag.requiredRampTimeMs = static_cast<int32_t>(
+                (static_cast<int64_t>(entryEffortPermille - contactEffortPermille) * 1000) /
+                config_.bottleProfile.rampDownPermillePerSec);
+            diag.availableApproachTimeMs = static_cast<int32_t>(approachMs);
         }
     }
 
@@ -1216,6 +1435,10 @@ private:
     uint32_t lastEffortUpdateAtMs_ = 0U;
     uint32_t effortSlewRemainderPermilleMs_ = 0U;
     bool contactEffortReached_ = false;
+    uint32_t contactEffortReachedAtMs_ = 0U;
+    bool predictedContactCrossedThisPass_ = false;
+    bool approachSummaryThisPass_ = false;
+    DistanceTestApproachDiagnostics approachDiagnostics_{};
     uint32_t forwardStartedAtMs_ = 0U;
     uint32_t reverseStartedAtMs_ = 0U;
     uint32_t phaseEnteredAtMs_ = 0U;
