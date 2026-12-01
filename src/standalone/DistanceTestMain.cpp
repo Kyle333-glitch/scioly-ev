@@ -129,7 +129,9 @@ void diagStageBootLine() {
         "bottle_line_mm=%lu forward_mm=%lu forward_ticks=%ld "
         "backward_mm=%lu backward_ticks=%ld scale_um_tick=%lu effort_permille=%u "
         "target_time_ms=%lu brake_ms=%lu settle_ms=%lu settle_timeout_ms=%lu "
-        "progress_ms=%lu timeout_ms=%lu",
+        "progress_ms=%lu timeout_ms=%lu bottle_prof=%d bottle_mm=%ld "
+        "approach_mm=%ld approach_ticks=%ld contact_mm=%ld contact_ticks=%ld "
+        "contact_permille=%u push_ramp=%d push_ceil_permille=%u",
         ev::kFirmwareFamily, evhw::vehicleConfig::buildRevision(),
         evhw::vehicleConfig::buildIsDirty() ? 1 : 0,
         ev::firmwareVariantName(ev::FirmwareVariant::DistanceTest),
@@ -145,7 +147,16 @@ void diagStageBootLine() {
         static_cast<unsigned long>(kSettleStableMs),
         static_cast<unsigned long>(kSettleTimeoutMs),
         static_cast<unsigned long>(kProgressTimeoutMs),
-        static_cast<unsigned long>(kDriveTimeoutMs));
+        static_cast<unsigned long>(kDriveTimeoutMs),
+        kBottleProfile.enabled ? 1 : 0,
+        static_cast<long>(kBottleStartDistanceMm),
+        static_cast<long>(kApproachStartDistanceMm),
+        static_cast<long>(kBottleProfile.approachStartTicks),
+        static_cast<long>(kPredictedContactDistanceMm),
+        static_cast<long>(kBottleProfile.predictedContactTicks),
+        static_cast<unsigned>(kBottleProfile.contactPushEffortPermille),
+        kBottleProfile.enablePushRamp ? 1 : 0,
+        static_cast<unsigned>(kBottleProfile.pushRampEffortCeilingPermille));
     diagStageLine(written);
 }
 
@@ -176,11 +187,13 @@ void diagStageStatusLine(uint32_t nowMs, int32_t encoderTicks,
     char* working = evhw::serialTransport::port().workingBuffer();
     const int written = std::snprintf(
         working, ev::kSerialLineBufferBytes,
-        "EV state=%s leg=%s ticks=%ld distance_mm=%ld target_ticks=%ld remaining_ticks=%ld "
-        "mode=%s permille=%u ph=%d en=%u nsleep=%d since_drive_ms=%lu phase_ms=%lu fault=%s",
-        ev::distanceTestStateName(step.state), legName, static_cast<long>(encoderTicks),
-        distanceMm, static_cast<long>(targetTicks), static_cast<long>(remainingTicks),
-        diagMotorModeName(step.output.mode()),
+        "EV state=%s leg=%s fwd_phase=%s ticks=%ld distance_mm=%ld target_ticks=%ld "
+        "remaining_ticks=%ld mode=%s permille=%u ph=%d en=%u nsleep=%d "
+        "since_drive_ms=%lu phase_ms=%lu fault=%s",
+        ev::distanceTestStateName(step.state), legName,
+        ev::distanceTestForwardPhaseName(step.forwardPhase),
+        static_cast<long>(encoderTicks), distanceMm, static_cast<long>(targetTicks),
+        static_cast<long>(remainingTicks), diagMotorModeName(step.output.mode()),
         static_cast<unsigned>(step.output.magnitudePermille()), requested.phaseHigh ? 1 : 0,
         static_cast<unsigned>(enCount), requested.nSleepHigh ? 1 : 0,
         static_cast<unsigned long>(sinceDriveMs), static_cast<unsigned long>(phaseMs),

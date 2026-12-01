@@ -13,7 +13,8 @@ Status of each claim in this file:
 
 * **Software implemented and built** — all standalone images compile, and the
   logic is covered by host tests (`test/test_standalone/`,
-  `test/test_distance_sequence/`, `test/test_distance_entry/`).
+  `test/test_distance_sequence/`, `test/test_distance_entry/`,
+  `test/test_distance_bottle_profile/`).
 * **Bench testing outstanding** — no motor has been powered and no trigger has
   been pressed by a coding agent. Every physical step below is a step you perform
   and record.
@@ -162,9 +163,16 @@ sequence runs identically. **Close the monitor before the untethered test.**
 
 ### C2. Encoder distance test (`env:distance-test`)
 
+> **MANDATORY ELECTRICAL DEPLOYMENT BLOCK:** Two Nano R4 boards have overheated
+> at the RA4M1 microcontroller and failed after vehicle runs; the electrical
+> root cause is unresolved. **Do not connect power, upload to, or run the
+> physical EV** until a qualified electrical inspection and repair have cleared
+> the supply rail, ground return, DRV8874 wiring, and encoder I/O levels.
+
 ```powershell
 Set-Location "$HOME\Projects\scioly-ev"
 pio run -e distance-test
+# Upload ONLY after the electrical deployment block above is cleared:
 pio run -e distance-test -t upload
 ```
 
@@ -172,43 +180,130 @@ This diagnostic image loads no competition preset and bypasses no calibration
 gate. All of its per-image run values live in
 `src/standalone/DistanceTestSettings.h`; the shared scale stays in
 `src/VehicleConfig.h`. The top of that file holds the event inputs: **Target
-Time** (currently 20.0 s), **Target Distance** (currently 5.00 m), and **Bottle
-Line Distance** (currently 3.00 m). The event does not announce a backward
-distance; the two legs are derived from the same rule geometry the competition
-image uses. The forward leg runs from the Start Point to the forward stop,
-currently the Target Point plus the Bottle Line (8.00 m), because the
-diagnostic's forward-stop margin is 0.00 m. The reverse leg is commanded 3.00 m
-back from that settled forward turnaround; forward travel during braking and
-settling is not subtracted, so the final resting position is a measurement, not
-an absolute return-to-Target-Point controller. The 0.00 m margin is deliberate:
-this image has no calibration gate. The competition image requires a measured
-forward-stop margin before it will plan a run. The diagnostic converts those
-distances to encoder ticks using the preliminary rollout scale in
-`src/VehicleConfig.h`. One
-debounced trigger press drives forward at 900/1000 effort to the forward tick
-target, commands `Brake` for 500 ms, waits until the encoder has been stable for
-500 ms (3,000 ms timeout), then drives reverse to the reverse tick target
-measured from that settled turnaround. It brakes and settles again, then latches
-`Disabled`. It faults and de-energizes after 1,500 ms without encoder progress on
-either leg or one event Target Time plus a 10,000 ms margin of drive time per
-leg (currently 30,000 ms; the Target Time is used as a conservative per-leg
-bound, not as a speed command).
-One run per power cycle.
+Time** (currently 20.0 s), **Target Distance** (currently 5.00 m), **Bottle
+Line Distance** (currently 3.00 m), and **Tournament Level**
+(`RegionalInvitational` -> 2.00 m, `State` -> 3.00 m, `National` -> 4.00 m
+Bottle Start Point from `lib/evcore/src/RunConfig.h`). The event does not
+announce a backward distance; the two legs are derived from the same rule
+geometry the competition image uses. The forward leg runs from the Start Point
+to the forward stop, currently the Target Point plus the Bottle Line (8.00 m),
+because `kForwardStopMarginM` defaults to `0.00 m`. The reverse leg is commanded
+3.00 m back from that settled forward turnaround; forward travel during braking
+and settling is not subtracted, so the final resting position is a measurement,
+not an absolute return-to-Target-Point controller.
 
-The 900-permille command is 3x the previous 300-permille diagnostic command,
-but effort and speed are not linear and the actual speed is unmeasured. The
-8.00 m forward leg and 3.00 m reverse leg should each be much shorter than the
-~20 seconds measured for the previous 11 m forward request at 300 permille; the
-stopping distance will also be longer. Do not rely on an unmeasured speed
-estimate. 900 is diagnostic-only; the production ceiling remains 300 permille.
-Keep the full path clear and the motor-supply disconnect reachable. Keep the first runs
-wheels-raised, then run on the floor and measure both the forward turnaround
-and final stopping position. `pio device monitor` reports `variant=distance-test`,
-the announced Target Distance and Bottle Line Distance, both derived leg
-distances/ticks, the scale, the current leg, and live ticks/distance. Record the
-start, forward turnaround, reverse tick target and measured final position; the
-differences include travel during the bounded 500 ms brake intervals and are
-not standstill measurements.
+With `kEnableBottleProfile = false` (**shipped default**), one debounced trigger
+press preserves the exact baseline `distance-test` behavior (`kEffortPermille = 900`,
+900/1000 diagnostic effort; production ceiling in `src/VehicleConfig.h` remains
+300 permille): it drives forward at `kEffortPermille` to the forward tick target,
+commands `Brake` for 500 ms, waits until the encoder has been stable for 500 ms
+(3,000 ms timeout), then drives reverse at `kEffortPermille` to the reverse tick
+target measured from that settled turnaround. It brakes and settles again, then
+latches `Disabled`. It faults and de-energizes after 1,500 ms without encoder
+progress on either leg or one event Target Time plus a 10,000 ms margin of drive
+time per leg (currently 30,000 ms). One run per power cycle. Stopping distance
+and speed at 900 permille are unmeasured; after electrical clearance, consider
+lowering `kEffortPermille` to `300U` for initial wheels-up and low-speed floor
+re-verification before testing higher efforts.
+
+#### Optional bottle-aware forward motion profile (`kEnableBottleProfile`)
+
+Setting `kEnableBottleProfile = true` in `src/standalone/DistanceTestSettings.h`
+enables a bounded forward-leg effort profile while keeping all stopping,
+settling, reversal, stall, and timeout behavior unchanged:
+
+* **`CRUISE`** (`0 .. approachStartTicks - 1`): normal effort `kEffortPermille`.
+* **`APPROACH`** (`approachStartTicks .. predictedContactTicks - 1`): deterministic
+  effort ramp-down bounded by both spatial progress across `kApproachMarginM`
+  and temporal slew `kRampDownPermillePerSec` (evaluated on a 20 ms / 50 Hz
+  cadence).
+* **`CONTACT_PUSH`** (`>= predictedContactTicks`): gentle controlled push at
+  `kContactPushEffortPermille` all the way to `kForwardTargetTicks` (**Strategy A**,
+  the default when `kEnablePushRamp = false`).
+* **`PUSH_RAMP`** (**Strategy B**, active **only** when `kEnablePushRamp = true`):
+  after holding `CONTACT_PUSH` for `kPushRampDelayAfterContactM` past predicted
+  contact, gradually increases pushing effort across `kPushRampSpanM` at most
+  `kRampUpPermillePerSec` up to `kPushRampEffortCeilingPermille` (`<= kEffortPermille`).
+  **Passing the Bottle Start Point does not mean the bottle is released:** the
+  pusher remains against the bottle throughout the forward leg, and the motor
+  encoder cannot detect whether the bottle tipped or disengaged. Keep
+  `kEnablePushRamp = false` unless physical runs demonstrate stable pushing.
+
+All geometric and effort constants (`kPusherContactLeadM`, `kApproachMarginM`,
+`kContactPushEffortPermille`, `kRampDownPermillePerSec`, `kPushRamp*`) are
+marked **UNCALIBRATED** in `DistanceTestSettings.h` until measured on the floor.
+
+**Contact geometry and physical limitations:**
+
+* **Predicted contact formula:** At start, the vehicle's **Measurement Point**
+  (MP, rule 8.f.ii) sits at the Start Point (`0.00 m`). For the level-derived
+  (or custom) Bottle Start Point `bottleStartM` (rule 7.c.ii.(5)), roll the
+  stationary vehicle forward until the pusher first touches a placed bottle at
+  MP position `mpAtInitialTouchM`:
+  * `kPusherContactLeadM = bottleStartM - mpAtInitialTouchM` (positive when
+    contact occurs before the MP reaches `bottleStartM`; `0.00 m` uncalibrated
+    placeholder; negative only if a recessed catcher touches after a
+    front-mounted MP passes `bottleStartM`).
+  * `predictedContactM = bottleStartM - kPusherContactLeadM`,
+    `approachStartM = predictedContactM - kApproachMarginM`.
+* **What software cannot do:** PWM permille is not motor speed (actual floor
+  contact speed depends on friction, load, and coasting and must be observed
+  physically); software cannot prevent bottle tipping if the mechanical pusher
+  contacts too high or fails to capture laterally; and a motor-shaft encoder
+  cannot detect whether the bottle was touched, remained upright, slipped, or
+  disengaged.
+
+**Minimal future calibration checklist (ONLY after electrical root-cause clearance):**
+
+1. **Electrical clearance and wheels-raised check:** only after a person
+   experienced with electronics investigates and clears the RA4M1 overheating
+   root cause, confirm safe rail voltages, ground continuity, and wheels-raised
+   operation (`EV BOOT` reports `bottle_prof=1`, `bottle_mm`, `approach_mm`,
+   `approach_ticks`, `contact_mm`, `contact_ticks`, `contact_permille`,
+   `push_ramp`, `push_ceil_permille`; live status reports
+   `fwd_phase=cruise|approach|contact_push|push_ramp`).
+2. **Record one baseline bottle-interaction run:** set measured
+   `kPusherContactLeadM`, place the official bottle at the rule mark, run once,
+   and log all nine fields:
+   * predicted contact position (`contact_mm` / `contact_ticks`);
+   * actual observed contact position (independent witness mark / video);
+   * contact behavior (gentle capture vs bounce/deflection);
+   * whether the bottle tips or wheels slip;
+   * whether the bottle crosses the Bottle Line;
+   * forward stopping (turnaround) position;
+   * final stopping position relative to the Target Point;
+   * total run time;
+   * any electrical or thermal abnormalities (MCU/driver heat, supply sag,
+     resets, or `fault=...`).
+3. **Adjust one parameter from the measurement:**
+   * *Early contact (actual touch ahead of predicted):* increase
+     `kPusherContactLeadM` (`= bottleStartM - mpAtObservedTouchM`).
+   * *Late contact (actual touch past predicted):* decrease
+     `kPusherContactLeadM`.
+   * *Excessive impact speed (contact position matches prediction, but vehicle
+     still carries too much speed at touch):* increase `kApproachMarginM` or
+     lower `kContactPushEffortPermille` (or increase `kRampDownPermillePerSec`
+     if temporal slew prevented reaching contact effort before touch).
+   * *Insufficient pushing force (stalls with `fault=no_encoder_progress` or
+     creeps into `fault=drive_timeout`):* raise `kContactPushEffortPermille` in
+     small steps (`<= kEffortPermille`), never disabling `kProgressTimeoutMs` or
+     `kDriveTimeoutMs`.
+   * *Forward stopping distance short or excessive relative to Bottle Line:*
+     increase `kForwardStopMarginM` only from measured shortfall if the bottle
+     stops short of the Bottle Line; reduce `kForwardStopMarginM` (down to
+     `0.00 m`) or lower push effort if forward turnaround overshoots excessively.
+4. **Record one confirmation run** (repeat if bottle stability or stopping
+   accuracy varies across runs).
+5. **Competition-readiness gate and rollback:** use the bottle profile only if
+   electrical safety is cleared, baseline `distance-test` behavior is verified,
+   physical runs consistently move the bottle past the Bottle Line upright with
+   no unsafe heating/resets/faults, and stopping accuracy is preserved. If any
+   gate is unmet before competition, retain the original flat-effort behavior:
+   * *Config rollback:* set `kEnableBottleProfile = false` (and
+     `kEnablePushRamp = false`) in `src/standalone/DistanceTestSettings.h` and
+     rebuild `pio run -e distance-test`.
+   * *Full source rollback (`9bdec87`):*
+     `git checkout 9bdec87 -- lib/evcore/src/DistanceTest.h src/standalone/DistanceTestSettings.h src/standalone/DistanceTestMain.cpp`
 
 ### C3. Calibrated competition firmware (`env:nano_r4-competition`, default)
 

@@ -50,10 +50,16 @@ constexpr double kTargetDistanceM = 5.00;
 // the margin.
 constexpr double kBottleLineDistanceM = 3.00;
 
-// Tournament level is not an input here. It fixes the Bottle Start Point and
-// the announced-grid spacing, but neither affects the two leg endpoints this
-// image tests. The static checks below therefore enforce the rule ranges, not
-// the level-specific grid.
+// Tournament level from `lib/evcore/src/RunConfig.h`. Fixes the official
+// Bottle Start Point along the centre line (rule 7.c.ii.(5)):
+//   * `ev::TournamentLevel::RegionalInvitational` -> 2.00 m
+//   * `ev::TournamentLevel::State`                -> 3.00 m
+//   * `ev::TournamentLevel::National`             -> 4.00 m
+// Used only when `kEnableBottleProfile` below is true (and
+// `kUseCustomBottleStartDistance` is false). Does not enforce level-specific
+// grid intervals on `kTargetDistanceM` or `kBottleLineDistanceM`.
+constexpr ev::TournamentLevel kTournamentLevel =
+    ev::TournamentLevel::RegionalInvitational;
 
 // ---------------------------------------------------------------------------
 // Advanced run values - not announced by the event
@@ -65,12 +71,106 @@ constexpr double kBottleLineDistanceM = 3.00;
 // value without a physical measurement.
 constexpr double kForwardStopMarginM = 0.0;
 
-// Motor effort in permille (1000 = full scale). 900 is a nominal 3x increase
-// over the prior 300 command; actual speed is not linear in effort and must be
-// measured. Diagnostic-only: the production ceiling remains 300. Stopping
-// distance at 900 is unmeasured; lower this immediately if the vehicle is not
-// tracking straight or the stop is not controlled.
+// Motor effort in permille (1000 = full scale). Preserves the `9bdec87`
+// `distance-test` baseline (`900U`) so `kEnableBottleProfile = false` produces
+// the exact legacy command sequence. 900 is a nominal 3x increase over the
+// 300-permille production ceiling (`kPlannedMaxEffortPermille` in
+// `src/VehicleConfig.h`); actual speed and stopping distance at 900 are
+// unmeasured. After electrical root-cause clearance, consider lowering this to
+// `300U` for initial wheels-up and floor re-verification before using `900U`.
 constexpr uint16_t kEffortPermille = 900U;
+
+// ---------------------------------------------------------------------------
+// Optional bottle-aware forward motion profile (DISABLED by default)
+// ---------------------------------------------------------------------------
+//
+// When `kEnableBottleProfile` is `false`, the forward leg commands flat
+// `kEffortPermille` from start to `kForwardTargetTicks` (exact original
+// `distance-test` behavior).
+//
+// When `kEnableBottleProfile` is `true`, the forward leg uses Strategy A by
+// default (`kEnablePushRamp = false`):
+//   CRUISE (`kEffortPermille`)
+//     -> APPROACH (encoder-and-time-slewed deceleration before predicted contact)
+//     -> CONTACT_PUSH (gentle `kContactPushEffortPermille` push to forward stop)
+//     -> FORWARD_BRAKING -> FORWARD_SETTLING -> reverse leg unchanged.
+//
+// Every physical dimension and effort below marked UNCALIBRATED is a safe
+// structural placeholder, NOT a physical measurement of this vehicle.
+
+// Master feature switch. Keep `false` to preserve baseline `distance-test`
+// behavior; set `true` only after electrical clearance and wheels-up check.
+constexpr bool kEnableBottleProfile = false;
+
+// Set `true` only for a non-standard practice-course bottle placement; keep
+// `false` for official tournament-level placement from `kTournamentLevel`.
+constexpr bool kUseCustomBottleStartDistance = false;
+
+// Custom Bottle Start Point from the Start Point, in metres. Used only when
+// `kUseCustomBottleStartDistance` is `true`; must remain inside `(0, kTargetDistanceM)`.
+constexpr double kCustomBottleStartDistanceM = 2.00;
+
+// UNCALIBRATED: signed longitudinal lead ahead of the vehicle's Measurement
+// Point (MP, rule 8.f.ii) at which the pusher first touches a bottle placed at
+// `bottleStartM` (rule 7.c.ii.(5)), in metres:
+//   `kPusherContactLeadM = bottleStartM - mpAtInitialTouchM`
+//   `predictedContactM   = bottleStartM - kPusherContactLeadM`
+// Positive when the pusher touches the bottle before the MP reaches
+// `bottleStartM`; `0.00` uncalibrated placeholder; negative only if a recessed
+// catcher touches after a front-mounted MP passes `bottleStartM`. Bounded to
+// `[-0.80, +0.80] m` (rule 3.d max vehicle length). Measure physically before use.
+constexpr double kPusherContactLeadM = 0.00;
+
+// UNCALIBRATED: distance before predicted bottle contact at which `CRUISE`
+// begins ramping down into `APPROACH`, in metres. Actual speed reduction
+// depends on drivetrain coasting/friction, not PWM duty alone, and must be
+// calibrated on the floor.
+constexpr double kApproachMarginM = 0.60;
+
+// UNCALIBRATED: gentle contact and sustained bottle-pushing effort, in permille
+// (`50 .. kEffortPermille`). Must stay high enough to keep the loaded vehicle
+// moving without stalling; if the motor stalls, the existing `kProgressTimeoutMs`
+// guard disables the motor rather than surging power.
+constexpr uint16_t kContactPushEffortPermille = 180U;
+
+// UNCALIBRATED: maximum rate of effort decrease during `APPROACH`, in
+// permille per second (`10 .. 5000`). Combined with the spatial ramp across
+// `kApproachMarginM` (spatial interpolation paces the drop over distance, while
+// this caps `|d(effort)/dt|`; `1200` allows a `900 -> 180` drop within `0.60 s`).
+constexpr uint16_t kRampDownPermillePerSec = 1200U;
+
+// Optional conditional pushing ramp (Strategy B) - DISABLED by default.
+//
+// WARNING: Passing the Bottle Start Point does NOT mean the bottle has been
+// released. Throughout the forward leg the pusher remains against the bottle,
+// and a motor encoder cannot detect whether the bottle is upright, leaning, or
+// lost. Keep `kEnablePushRamp = false` (Strategy A) unless physical runs prove
+// the mechanism safely captures and pushes the bottle at the higher ceiling.
+constexpr bool kEnablePushRamp = false;
+
+// UNCALIBRATED: minimum travel past predicted contact held at
+// `kContactPushEffortPermille` before `PUSH_RAMP` may begin, in metres.
+constexpr double kPushRampDelayAfterContactM = 0.50;
+
+// UNCALIBRATED: forward travel span over which `PUSH_RAMP` interpolates from
+// `kContactPushEffortPermille` up to `kPushRampEffortCeilingPermille`, in metres.
+constexpr double kPushRampSpanM = 1.00;
+
+// UNCALIBRATED: separately bounded pushing effort ceiling during `PUSH_RAMP`,
+// in permille (`kContactPushEffortPermille .. kEffortPermille`). Can never
+// exceed `kEffortPermille`.
+constexpr uint16_t kPushRampEffortCeilingPermille = 220U;
+
+// UNCALIBRATED: maximum rate of effort increase during `PUSH_RAMP`, in
+// permille per second (`10 .. 5000`). Kept gentler than ramp-down to limit
+// overturning acceleration on the bottle.
+constexpr uint16_t kRampUpPermillePerSec = 120U;
+
+// Required safe geometry boundaries, in metres:
+//   * at least `kMinCruiseBeforeApproachM` of initial travel before `APPROACH`;
+//   * at least `kMinPostContactPushM` between predicted contact and forward stop.
+constexpr double kMinCruiseBeforeApproachM = 0.30;
+constexpr double kMinPostContactPushM = 0.50;
 
 // Bounded Brake command after each leg; controller maximum is 2,000 ms.
 constexpr uint32_t kBrakeDurationMs = 500U;
@@ -155,6 +255,28 @@ constexpr uint32_t kDriveTimeoutMs = kTargetTimeMs + kDriveTimeoutMarginMs;
 constexpr unsigned long kScaleMicrometresPerTick =
     static_cast<unsigned long>(kDistancePerEncoderTickM * 1000000.0 + 0.5);
 
+// Derived bottle-profile geometry and validated controller sub-configuration.
+// Validated at compile time even while `kEnableBottleProfile` is false so
+// invalid geometry or effort bounds cannot compile silently.
+constexpr ev::BottleProfileGeometryInputs kBottleGeometryInputs(
+    kEnableBottleProfile, kUseCustomBottleStartDistance, kTournamentLevel,
+    kCustomBottleStartDistanceM, kTargetDistanceM, kForwardDistanceM,
+    kDistancePerEncoderTickM, kPusherContactLeadM, kApproachMarginM,
+    kMinCruiseBeforeApproachM, kMinPostContactPushM, kEffortPermille,
+    kContactPushEffortPermille, kRampDownPermillePerSec, kEnablePushRamp,
+    kPushRampDelayAfterContactM, kPushRampSpanM, kPushRampEffortCeilingPermille,
+    kRampUpPermillePerSec);
+
+constexpr ev::BottleMotionProfileBuildResult kBottleProfileBuild =
+    ev::buildBottleMotionProfile(kBottleGeometryInputs);
+constexpr ev::BottleMotionProfileConfig kBottleProfile = kBottleProfileBuild.profile;
+constexpr int32_t kBottleStartDistanceMm =
+    static_cast<int32_t>(kBottleProfileBuild.bottleStartDistanceM * 1000.0 + 0.5);
+constexpr int32_t kPredictedContactDistanceMm =
+    static_cast<int32_t>(kBottleProfileBuild.predictedContactDistanceM * 1000.0 + 0.5);
+constexpr int32_t kApproachStartDistanceMm =
+    static_cast<int32_t>(kBottleProfileBuild.approachStartDistanceM * 1000.0 + 0.5);
+
 // Refuse an event input outside the announced range, a negative margin, or a
 // combination that cannot produce a usable tick target or legal timeout.
 static_assert(kTargetTimeS >= ev::rules2027::kTargetTimeMinS &&
@@ -184,12 +306,16 @@ static_assert(kForwardTargetTicks > 0,
               "forward target must convert to at least one encoder tick");
 static_assert(kReverseTargetTicks > 0,
               "reverse target must convert to at least one encoder tick");
+static_assert(kEffortPermille <= ev::kDistanceTestMaxEffortPermille,
+              "distance-test normal effort must not exceed the 900-permille controller ceiling");
+static_assert(kBottleProfileBuild.ok,
+              "bottle-aware motion profile parameters or geometry boundaries are invalid");
 
 // Complete compile-time configuration handed to the pure controller.
 constexpr ev::DistanceTestConfig kConfig(
     kEffortPermille, kForwardTargetTicks, kReverseTargetTicks, kBrakeDurationMs,
     kSettleStableMs, kSettleTimeoutMs, kProgressTimeoutMs, kDriveTimeoutMs,
-    kTriggerConfig);
+    kTriggerConfig, kBottleProfile);
 
 static_assert(ev::distanceTestConfigValid(kConfig),
               "distance-test configuration violates safety bounds");

@@ -225,6 +225,10 @@ void test_usb_diagnostics_identify_distance_image_and_report_both_targets(void) 
     resetEntry(0U, false);
     Serial.connected = true;
 
+    TEST_ASSERT_FALSE(kEnableBottleProfile);
+    TEST_ASSERT_FALSE(kEnablePushRamp);
+    TEST_ASSERT_EQUAL_UINT16(900U, kEffortPermille);
+
     stepLoopAt(0U);
     stepLoopAt(100U);
     stepLoopAt(500U);
@@ -245,12 +249,28 @@ void test_usb_diagnostics_identify_distance_image_and_report_both_targets(void) 
     TEST_ASSERT_TRUE(contains(boot, "brake_ms=" + std::to_string(kBrakeDurationMs)));
     TEST_ASSERT_TRUE(contains(boot, "settle_ms=" + std::to_string(kSettleStableMs)));
     TEST_ASSERT_TRUE(contains(boot, "settle_timeout_ms=" + std::to_string(kSettleTimeoutMs)));
+    TEST_ASSERT_TRUE(contains(boot, "bottle_prof=0"));
+    TEST_ASSERT_TRUE(
+        contains(boot, "bottle_mm=" + std::to_string(kBottleStartDistanceMm)));
+    TEST_ASSERT_TRUE(
+        contains(boot, "approach_mm=" + std::to_string(kApproachStartDistanceMm)));
+    TEST_ASSERT_TRUE(
+        contains(boot, "approach_ticks=" + std::to_string(kBottleProfile.approachStartTicks)));
+    TEST_ASSERT_TRUE(
+        contains(boot, "contact_mm=" + std::to_string(kPredictedContactDistanceMm)));
+    TEST_ASSERT_TRUE(
+        contains(boot, "contact_ticks=" + std::to_string(kBottleProfile.predictedContactTicks)));
+    TEST_ASSERT_TRUE(contains(
+        boot, "contact_permille=" + std::to_string(kBottleProfile.contactPushEffortPermille)));
+    TEST_ASSERT_TRUE(contains(boot, "push_ramp=0"));
+    TEST_ASSERT_TRUE(boot.size() <= ev::kSerialLineCapacity + 2U);
 
     stepLoopAt(1000U);
     stepLoopAt(1020U);
     const std::string status = Serial.takeTx();
     TEST_ASSERT_TRUE(contains(status, "state=WAITING_FOR_TRIGGER"));
     TEST_ASSERT_TRUE(contains(status, "leg=none"));
+    TEST_ASSERT_TRUE(contains(status, "fwd_phase=none"));
     TEST_ASSERT_TRUE(contains(status, "ticks=0"));
     TEST_ASSERT_TRUE(contains(status, "target_ticks=0"));
     TEST_ASSERT_TRUE(contains(status, "remaining_ticks=0"));
