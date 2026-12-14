@@ -832,6 +832,35 @@ inline const char* distanceTestFaultName(DistanceTestFault fault) {
     return "?";
 }
 
+// Laptop-free fault identity for the distance-test image.
+//
+// The generic `Faulted` pattern (fast blink) says "a fault latched" but not
+// which one. This diagnostic-only pattern blinks the fault's numeric code:
+// N short blinks (120 ms on, 180 ms off), then an off pause, repeating every
+// 2000 ms, so 1/2/3/4 blinks name invalid_config/drive_timeout/
+// no_encoder_progress/did_not_settle. `None` and any code above the known range
+// fall back to the generic fast blink so an unnamed fault is never displayed as
+// a valid code. The LED is an indicator, not a safety mechanism: the fault path
+// has already disabled the motor before this decides what to show.
+inline bool distanceTestFaultIndicatorLedOn(DistanceTestFault fault, uint32_t nowMs) {
+    constexpr uint32_t kHighestCode =
+        static_cast<uint32_t>(DistanceTestFault::DidNotSettle);
+    constexpr uint32_t kSlotMs = 300U;
+    constexpr uint32_t kOnMs = 120U;
+    constexpr uint32_t kCycleMs = 2000U;
+
+    const uint32_t code = static_cast<uint32_t>(fault);
+    if (code == 0U || code > kHighestCode) {
+        return standaloneIndicatorLedOn(StandaloneIndicatorState::Faulted, nowMs);
+    }
+    const uint32_t phaseMs = nowMs % kCycleMs;
+    if (phaseMs >= kHighestCode * kSlotMs) {
+        return false;
+    }
+    const uint32_t slot = phaseMs / kSlotMs;
+    return slot < code && (phaseMs % kSlotMs) < kOnMs;
+}
+
 // Output command for the distance test. Constructible only by
 // `DistanceTestController`, so the motor adapter accepts no other caller's
 // diagnostic drive.

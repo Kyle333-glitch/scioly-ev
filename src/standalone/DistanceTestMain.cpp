@@ -335,8 +335,13 @@ void loop() {
     // `DriveForward`/`DriveReverse` only while the controller is driving.
     evhw::motorDriver::applyDistanceTest(step.output);
 
-    digitalWrite(LED_BUILTIN,
-                 ev::standaloneIndicatorLedOn(step.indicator, nowMs) ? HIGH : LOW);
+    // The fault pattern blinks the fault's numeric code so a latched fault can
+    // be read without a laptop; every other state keeps the shared patterns.
+    const bool statusLedOn =
+        (step.state == ev::DistanceTestState::FAULT)
+            ? ev::distanceTestFaultIndicatorLedOn(step.fault, nowMs)
+            : ev::standaloneIndicatorLedOn(step.indicator, nowMs);
+    digitalWrite(LED_BUILTIN, statusLedOn ? HIGH : LOW);
 
     // One-shot calibration lines for the optional profile. They are staged to the
     // transport and pumped on the next pass, so they never block the control loop

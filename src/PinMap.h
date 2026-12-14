@@ -20,10 +20,10 @@
 //     external interrupt channel 0, and `attachInterrupt()` on this core silently
 //     attaches nothing when the pin has no channel, so the encoder A pin must
 //     keep one;
-//   * encoder B (D4 / P103) is only ever read as a level by the x2 decoder -
-//     P103 has no interrupt entry in this core's table, so a later attempt to
-//     attach a B-channel interrupt to D4 would silently do nothing; D2 is the
-//     channel that has one;
+//   * encoder B (D3 / P104) is only ever read as a level by the x2 decoder, so
+//     it needs no interrupt channel; the decoder attaches its one interrupt to
+//     A only. (P104 does list interrupt channel 1 in this core's table, but
+//     attaching it is neither needed nor done.);
 //   * the driver's EN (D9 / P303) needs a PWM channel - P303 carries PWM channel
 //     7-B, and EN is the firmware's only `analogWrite()` consumer;
 //   * PH (D8 / P304), nSLEEP (D10 / P112) and the trigger (D12 / P110) are plain
@@ -46,9 +46,12 @@ namespace evhw {
 // --- Encoder ---------------------------------------------------------------
 // A-channel CHANGE interrupt plus the B level read at the transition, decoded by
 // the existing x2 decoding module (`ev::QuadratureDecoder`). The idle levels and
-// the pull requirements are UNVERIFIED wiring facts.
+// the pull requirements are UNVERIFIED wiring facts. The B pin below is the
+// harness position the team reported by inspecting the wiring (white encoder
+// lead on D3); it differs from the earlier V5 note (D4) and is an operator
+// statement, not a continuity measurement.
 constexpr uint8_t kEncoderA = 2U;  // V5 harness: D2, interrupt channel 0
-constexpr uint8_t kEncoderB = 4U;  // V5 harness: D4, read as a level only
+constexpr uint8_t kEncoderB = 3U;  // as-wired (operator-reported): D3, read as a level only
 
 // --- Motor driver: DRV8874 PH/EN interface --------------------------------
 // The only code allowed to write these is `MotorDriver.h`.

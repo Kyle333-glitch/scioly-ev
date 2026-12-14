@@ -343,6 +343,49 @@ void test_invalid_configuration_latches_invalid_config_with_the_motor_disabled(v
                           static_cast<int>(step.output.mode()));
 }
 
+void test_fault_indicator_blinks_the_fault_code_then_pauses(void) {
+    // Code 1 (invalid_config): one blink at the start of the 2000 ms cycle.
+    TEST_ASSERT_TRUE(ev::distanceTestFaultIndicatorLedOn(
+        ev::DistanceTestFault::InvalidConfig, 0U));
+    TEST_ASSERT_TRUE(ev::distanceTestFaultIndicatorLedOn(
+        ev::DistanceTestFault::InvalidConfig, 119U));
+    TEST_ASSERT_FALSE(ev::distanceTestFaultIndicatorLedOn(
+        ev::DistanceTestFault::InvalidConfig, 120U));
+    TEST_ASSERT_FALSE(ev::distanceTestFaultIndicatorLedOn(
+        ev::DistanceTestFault::InvalidConfig, 300U));
+    TEST_ASSERT_FALSE(ev::distanceTestFaultIndicatorLedOn(
+        ev::DistanceTestFault::InvalidConfig, 1999U));
+    TEST_ASSERT_TRUE(ev::distanceTestFaultIndicatorLedOn(
+        ev::DistanceTestFault::InvalidConfig, 2000U));
+
+    // Code 2 (drive_timeout): two blinks, none in the third slot.
+    TEST_ASSERT_TRUE(ev::distanceTestFaultIndicatorLedOn(
+        ev::DistanceTestFault::DriveTimeout, 300U));
+    TEST_ASSERT_FALSE(ev::distanceTestFaultIndicatorLedOn(
+        ev::DistanceTestFault::DriveTimeout, 600U));
+
+    // Code 3 (no_encoder_progress): three blinks, none in the fourth slot.
+    TEST_ASSERT_TRUE(ev::distanceTestFaultIndicatorLedOn(
+        ev::DistanceTestFault::NoEncoderProgress, 600U));
+    TEST_ASSERT_FALSE(ev::distanceTestFaultIndicatorLedOn(
+        ev::DistanceTestFault::NoEncoderProgress, 900U));
+
+    // Code 4 (did_not_settle): four blinks, then the pause.
+    TEST_ASSERT_TRUE(ev::distanceTestFaultIndicatorLedOn(
+        ev::DistanceTestFault::DidNotSettle, 900U));
+    TEST_ASSERT_FALSE(ev::distanceTestFaultIndicatorLedOn(
+        ev::DistanceTestFault::DidNotSettle, 1020U));
+    TEST_ASSERT_FALSE(ev::distanceTestFaultIndicatorLedOn(
+        ev::DistanceTestFault::DidNotSettle, 1200U));
+
+    // Unknown or absent codes keep the generic 50 ms / 50 ms fast fault blink.
+    TEST_ASSERT_TRUE(ev::distanceTestFaultIndicatorLedOn(ev::DistanceTestFault::None, 0U));
+    TEST_ASSERT_FALSE(ev::distanceTestFaultIndicatorLedOn(ev::DistanceTestFault::None, 50U));
+    TEST_ASSERT_TRUE(ev::distanceTestFaultIndicatorLedOn(ev::DistanceTestFault::None, 100U));
+    TEST_ASSERT_FALSE(ev::distanceTestFaultIndicatorLedOn(
+        static_cast<ev::DistanceTestFault>(99), 50U));
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_default_configuration_is_valid_and_bad_bounds_are_refused);
@@ -355,5 +398,6 @@ int main(int, char**) {
     RUN_TEST(test_hard_drive_timeout_latches_even_while_the_encoder_advances);
     RUN_TEST(test_a_forward_settle_that_never_stops_changing_latches_a_fault);
     RUN_TEST(test_invalid_configuration_latches_invalid_config_with_the_motor_disabled);
+    RUN_TEST(test_fault_indicator_blinks_the_fault_code_then_pauses);
     return UNITY_END();
 }

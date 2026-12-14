@@ -211,8 +211,8 @@ constexpr double kPlannedMinBatteryV = 9.0;
 // Target-shaping placeholders: a slow cruise, a taper, and the two brake offsets
 // above.
 constexpr double kPlannedCruiseMps = 0.5;
-constexpr double kPlannedAccelMps2 = 0.5;
-constexpr double kPlannedDecelMps2 = 1.0;
+constexpr double kPlannedAccelMps2 = 1.0;
+constexpr double kPlannedDecelMps2 = 2.0;
 
 // The slowest cruise at which travel is known to be reliable, m/s. The diagnostic
 // timing model never estimates below it - a speed the drivetrain cannot follow is

@@ -200,6 +200,13 @@ measured from that settled forward turnaround; forward travel during braking and
 settling is not subtracted, so the final resting position is a measurement, not
 an absolute return-to-Target-Point controller.
 
+**Fault indication without a laptop:** when this image latches a fault, the
+onboard LED blinks the fault's numeric code, then pauses, repeating every 2 s:
+1 blink = `invalid_config`, 2 = `drive_timeout`, 3 = `no_encoder_progress`,
+4 = `did_not_settle`. An unknown fault keeps the generic fast blink. The motor is
+already disabled when the pattern begins; attaching USB afterwards (before a
+power cycle) still prints the fault name.
+
 With `kEnableBottleProfile = true` and `kEnablePushRamp = true` (**shipped
 default**, Strategy B), one debounced trigger press runs the bottle-aware forward
 leg described below: cruise at `kEffortPermille`, slew down across the approach
