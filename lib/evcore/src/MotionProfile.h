@@ -325,12 +325,14 @@ inline MotionTimingSummary motionTimingSummary(const MotionTimingIntent& intent,
 //      inside the announced time, so the run spends its slack by covering the
 //      announced distance at a controlled speed instead of by crawling below the
 //      speed at which the drivetrain is known to move.
-//   2. **How much deliberate stationary delay?** Whatever the time budget has
-//      left after the travel and the run's non-travel reserve, bounded by the
-//      configured maximum delay and by the configured maximum run duration. This
-//      is what stops a generous announced time from being "finished early":
-//      instead of asking the drivetrain to travel absurdly slowly, the run waits
-//      and then travels.
+//   2. **How much deliberate stationary delay?** Only a plan whose cruise the
+//      floor had to raise has any: the travel runs at the floor, finishes inside
+//      the budget, and the difference is spent waiting rather than by asking the
+//      drivetrain to travel below the speed it is known to move at. When the floor
+//      does not bind, the cruise *is* the budget's answer - the solve is performed
+//      for equality - so there is nothing to wait for and the delay is exactly
+//      zero; the residual such arithmetic leaves is rounding, not a plan to wait.
+//      The planned total is bounded by the configured maximum run duration.
 //   3. **Is the announcement possible at all?** A Target Time shorter than the
 //      fastest admissible travel cannot be met without exceeding a limit, so it
 //      is refused rather than silently violated. The refusal names the reason.
@@ -409,9 +411,11 @@ struct RunTimingPlan {
     double plannedCruiseMps;
 
     // The deliberate stationary delay the estimate says the announced time has
-    // left over, seconds. 0.0 when the announced time needs no delay (or when no
-    // estimate exists). Diagnostic in the same sense as the cruise: the run's
-    // own delay is its execution plan's `initialDelayS`.
+    // left over, seconds. Exactly 0.0 unless the planned-cruise floor bound the
+    // cruise: an unconstrained plan's cruise spends the whole budget by
+    // construction, so it has nothing to wait for. 0.0 when no estimate exists.
+    // Diagnostic in the same sense as the cruise: the run's own delay is its
+    // execution plan's `initialDelayS`.
     double plannedDelayS;
 
     // Estimated travel time at `plannedCruiseMps`, seconds, from `travelDurationS()`:
@@ -517,11 +521,24 @@ inline RunTimingPlan refusedTimingPlan(RunTimingPlanStatus status) {
 // whole point of the plan, because slower is the safe direction and the ceiling
 // is what the run may not exceed. `B < 2*sqrt(k*d)` means even the triangular
 // profile is longer than the budget, i.e. no admissible speed fits.
+//
+// Three choices in that solve are deliberate, because each decides a reported
+// number in the last bits of a double, and the plan is read back by tests and by
+// telemetry on more than one platform:
+//
+// * The smaller root is evaluated as `2d / (B + sqrt(D))`. It is algebraically
+//   the same root, but it does not subtract two nearly equal numbers, which
+//   `(B - sqrt(D)) / (2k)` does at generous budgets where `sqrt(D)` sits a hair
+//   under `B`. That cancellation put noise in the planned cruise itself.
+// * The feasibility boundary is decided by comparing `B` with the triangular
+//   profile's own duration `2*sqrt(k*d)`, not by the sign of `D`: the two are
+//   equivalent in exact arithmetic, and only the comparison keeps the same
+//   announcement accepted on every platform when it lands on the boundary.
+// * The deliberate delay is answered by the regime, not by the residual. A plan
+//   whose cruise came from the quadratic spends the budget by construction and
+//   waits exactly zero seconds; only a floor-limited plan, which travels faster
+//   than the budget asks, has slack that becomes a delay.
 inline RunTimingPlan planRunTiming(const RunTimingPlanInputs& inputs) {
-    const double cruiseCeilingMps = inputs.cruiseCeilingMps.value < inputs.velocityCeilingMps.value
-                                        ? inputs.cruiseCeilingMps.value
-                                        : inputs.velocityCeilingMps.value;
-
     if (!std::isfinite(inputs.targetTimeS.value) || !(inputs.targetTimeS.value > 0.0)) {
         return refusedTimingPlan(RunTimingPlanStatus::InvalidTargetTime);
     }
@@ -540,13 +557,23 @@ inline RunTimingPlan planRunTiming(const RunTimingPlanInputs& inputs) {
     const double reserveS = inputs.nonTravelReserveS.value;
     const double minimumCruiseMps = inputs.minimumCruiseMps.value;
     const double maxRunDurationS = inputs.maxRunDurationS.value;
-    if (!std::isfinite(cruiseCeilingMps) || !(cruiseCeilingMps > 0.0) ||
-        !std::isfinite(accelMps2) || !(accelMps2 > 0.0) || !std::isfinite(decelMps2) ||
-        !(decelMps2 > 0.0) || !std::isfinite(minimumCruiseMps) || !(minimumCruiseMps > 0.0) ||
-        !std::isfinite(reserveS) || reserveS < 0.0 || !std::isfinite(maxRunDurationS) ||
-        !(maxRunDurationS > 0.0)) {
+    // Both ceilings are checked before the lower one is taken. Reducing an
+    // unvalidated pair would let one malformed ceiling hide behind the other - a
+    // NaN strategy cruise compares false and would silently lose to the safety
+    // ceiling, turning a stated strategy limit into the safety limit.
+    if (!std::isfinite(inputs.cruiseCeilingMps.value) || !(inputs.cruiseCeilingMps.value > 0.0) ||
+        !std::isfinite(inputs.velocityCeilingMps.value) ||
+        !(inputs.velocityCeilingMps.value > 0.0) || !std::isfinite(accelMps2) ||
+        !(accelMps2 > 0.0) || !std::isfinite(decelMps2) || !(decelMps2 > 0.0) ||
+        !std::isfinite(minimumCruiseMps) || !(minimumCruiseMps > 0.0) || !std::isfinite(reserveS) ||
+        reserveS < 0.0 || !std::isfinite(maxRunDurationS) || !(maxRunDurationS > 0.0)) {
         return refusedTimingPlan(RunTimingPlanStatus::LimitsAreNotUsable);
     }
+    // The lower of the strategy cruise and the safety ceiling is the speed the
+    // plan may use at most.
+    const double cruiseCeilingMps = inputs.cruiseCeilingMps.value < inputs.velocityCeilingMps.value
+                                        ? inputs.cruiseCeilingMps.value
+                                        : inputs.velocityCeilingMps.value;
     // A cruise floor above the planning ceiling is an inconsistent configuration,
     // not something to clamp: the floor would silently become the ceiling and the
     // run would travel at the safety limit.
@@ -564,21 +591,57 @@ inline RunTimingPlan planRunTiming(const RunTimingPlanInputs& inputs) {
     }
 
     const double travelBudgetS = inputs.targetTimeS.value - reserveS;
+    // `k` is the profile's duration per unit of peak speed: `d = v^2 k` on the
+    // triangular profile, so the shortest travel there is takes `2*sqrt(k*d)` and
+    // a trapezoid at `v` takes `d/v + k*v`.
     const double k = 0.5 / accelMps2 + 0.5 / decelMps2;
-    const double discriminant =
-        travelBudgetS * travelBudgetS - 4.0 * k * inputs.travelDistanceM;
-    if (!std::isfinite(discriminant) || discriminant < 0.0) {
+
+    // Whether a speed fits inside the budget is decided once, here, by comparing
+    // the budget with the shortest profile there is. `travelDurationS()` at the
+    // planning ceiling was already proven to fit, and it is never shorter than the
+    // triangular profile, so this boundary is only reachable when the two agree to
+    // within rounding - which is exactly why the sign of the discriminant below is
+    // not allowed to decide it a second time.
+    const double shortestTravelS = 2.0 * std::sqrt(k * inputs.travelDistanceM);
+    if (!(travelBudgetS >= shortestTravelS)) {
         // The budget is shorter than the shortest profile there is.
         return refusedTimingPlan(RunTimingPlanStatus::TargetTimeTooShort);
     }
+    double discriminant = travelBudgetS * travelBudgetS - 4.0 * k * inputs.travelDistanceM;
+    if (!(discriminant > 0.0)) {
+        // At the triangular boundary, or within a few units in the last place of
+        // it. There is exactly one admissible speed there: the profile's peak.
+        discriminant = 0.0;
+    }
 
+    // The smaller root, in the cancellation-free form. `sqrt(discriminant)` is a
+    // hair under the budget at a generous announced time, so `B - sqrt(D)` would
+    // lose the leading digits of the planned cruise; the denominator here is a sum
+    // of two nearly equal positive numbers and loses nothing.
     const double requiredCruiseMps =
-        (travelBudgetS - std::sqrt(discriminant)) / (2.0 * k);
-    const double plannedCruiseMps =
-        requiredCruiseMps > minimumCruiseMps ? requiredCruiseMps : minimumCruiseMps;
-    if (!std::isfinite(plannedCruiseMps) || plannedCruiseMps > cruiseCeilingMps) {
+        (2.0 * inputs.travelDistanceM) / (travelBudgetS + std::sqrt(discriminant));
+    if (!std::isfinite(requiredCruiseMps) || !(requiredCruiseMps > 0.0)) {
         return refusedTimingPlan(RunTimingPlanStatus::TargetTimeTooShort);
     }
+
+    // Two planning regimes, and they answer "how much time is left?" differently:
+    //
+    //  * unconstrained - the quadratic's speed is at or above the planned-cruise
+    //    floor, so the plan travels at it and the travel spends the whole budget.
+    //    Nothing is left to wait for, and the intentional delay is exactly zero.
+    //    The residual the arithmetic leaves, of either sign, is the rounding of a
+    //    solve performed for equality - not a delay, and not something to report.
+    //  * floor-limited - the budget asks for a cruise below the floor, so the plan
+    //    travels at the floor and finishes early. What is left over is genuinely
+    //    time the run may spend waiting, and it is the only case that plans any.
+    const bool floorLimited = requiredCruiseMps < minimumCruiseMps;
+    // Rounding can also put the solved speed a few units in the last place above
+    // the planning ceiling, even though the feasibility check above proved a speed
+    // at or below it fits. The speed is held inside the range it is known to belong
+    // to rather than refused a second time for the same reason.
+    const double unconstrainedCruiseMps =
+        requiredCruiseMps > cruiseCeilingMps ? cruiseCeilingMps : requiredCruiseMps;
+    const double plannedCruiseMps = floorLimited ? minimumCruiseMps : unconstrainedCruiseMps;
 
     const double travelS =
         travelDurationS(inputs.travelDistanceM, plannedCruiseMps, accelMps2, decelMps2);
@@ -586,12 +649,16 @@ inline RunTimingPlan planRunTiming(const RunTimingPlanInputs& inputs) {
         return refusedTimingPlan(RunTimingPlanStatus::LimitsAreNotUsable);
     }
 
-    // Whatever the budget has left after the travel is spent waiting, not by
-    // crawling below the floor. It is never negative: the chosen cruise fits the
-    // budget by construction.
-    double plannedDelayS = inputs.targetTimeS.value - (travelS + reserveS);
-    if (!(plannedDelayS > 0.0)) {
-        plannedDelayS = 0.0;
+    // Only a floor-limited plan plans a wait: the floor is faster than the budget
+    // asked for, so the travel leaves time over. The clamp keeps the plan honest at
+    // the transition, where the two speeds agree to within rounding and the
+    // leftover is not time at all.
+    double plannedDelayS = 0.0;
+    if (floorLimited) {
+        plannedDelayS = travelBudgetS - travelS;
+        if (!(plannedDelayS > 0.0)) {
+            plannedDelayS = 0.0;
+        }
     }
 
     const double intendedTotalS = travelS + reserveS + plannedDelayS;

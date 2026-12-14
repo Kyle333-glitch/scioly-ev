@@ -49,6 +49,18 @@ ev::RunTimingPlanInputs planInputs(double travelDistanceM, double targetTimeS) {
         measured(1.00), measured(0.10), measured(0.20), measured(30.0));
 }
 
+// The same fixture with a different planned-cruise floor. The floor is what turns
+// leftover time into a deliberate delay, so a test that needs one must raise it
+// above the speed the announcement asks for; a floor below that speed is exercised
+// too, because the boundary between the two is where this planner used to decide a
+// reported number with the last bits of a double.
+ev::RunTimingPlanInputs planInputsWithFloor(double travelDistanceM, double targetTimeS,
+                                            double minimumCruiseMps) {
+    return ev::RunTimingPlanInputs(
+        travelDistanceM, announced(targetTimeS), measured(1.20), measured(1.20), measured(0.50),
+        measured(1.00), measured(minimumCruiseMps), measured(0.20), measured(30.0));
+}
+
 const ev::RunAxisGeometry kRegionalGeometry(5.0, 1.0, 2.0);
 
 void expectRefused(ev::RunTimingPlanStatus expected, const ev::RunTimingPlan& plan) {
@@ -72,6 +84,13 @@ void test_the_planned_travel_is_the_whole_announced_course(void) {
 // The whole point of the plan: a *different* announced Target Time produces a
 // different planned motion. A tighter budget plans a faster cruise, and the tight
 // budget moves the plan to the ceiling rather than over it.
+//
+// All three announcements are unconstrained by the fixture's 0.10 m/s floor - even
+// the generous one asks for ~0.499 m/s - so none of them plans a wait: the cruise
+// spends the budget by construction, and a delay here would be a rounding residual
+// rather than a plan. This is the assertion that used to be platform-dependent: the
+// residual is positive on one libm and zero on another, so `delay > 0` held on
+// Windows while `delay == 0` failed on the ARM64 Chromebook for the same plan.
 void test_a_different_target_time_plans_a_different_cruise(void) {
     const ev::RunTimingPlan relaxed = ev::planRunTiming(planInputs(9.50, 20.0));
     const ev::RunTimingPlan tight = ev::planRunTiming(planInputs(9.50, 12.0));
@@ -83,16 +102,23 @@ void test_a_different_target_time_plans_a_different_cruise(void) {
     TEST_ASSERT_TRUE(relaxed.plannedCruiseMps < tight.plannedCruiseMps);
     TEST_ASSERT_TRUE(tight.plannedCruiseMps < tighter.plannedCruiseMps);
 
+    // The model's own speeds, to 1e-9. A number this size is arithmetic on the
+    // fixture, so it must not depend on the platform's rounding, its contraction
+    // choices or its sqrt: the three values here are what the quadratic says.
+    TEST_ASSERT_TRUE(std::fabs(relaxed.plannedCruiseMps - 0.498634032721) < 1.0e-9);
+    TEST_ASSERT_TRUE(std::fabs(tight.plannedCruiseMps - 0.910457586999) < 1.0e-9);
+    TEST_ASSERT_TRUE(std::fabs(tighter.plannedCruiseMps - 1.025768723159) < 1.0e-9);
+
     // The ceiling is a hard bound: the tightest admissible plan never plans more
     // than the safety/strategy ceiling, at any announced time.
     TEST_ASSERT_TRUE(tighter.plannedCruiseMps <= 1.20);
 
-    // And what the budget has left over is spent waiting rather than by crawling:
-    // the generous announcement plans a deliberate delay and the tight ones do not.
-    TEST_ASSERT_TRUE(relaxed.plannedDelayS > 0.0);
-    TEST_ASSERT_TRUE(relaxed.intendedTotalS <= 20.0);
+    // No intentional delay in an unconstrained plan: exactly zero, not a residual.
+    TEST_ASSERT_TRUE(relaxed.plannedDelayS == 0.0);
     TEST_ASSERT_TRUE(tight.plannedDelayS == 0.0);
     TEST_ASSERT_TRUE(tighter.plannedDelayS == 0.0);
+    TEST_ASSERT_TRUE(relaxed.intendedTotalS <= 20.0);
+    TEST_ASSERT_TRUE(std::fabs(relaxed.intendedTotalS - 20.0) < 1.0e-9);
 }
 
 // A Target Time shorter than the fastest admissible travel is refused by name. It
@@ -109,15 +135,25 @@ void test_an_impossible_target_time_is_refused(void) {
                   ev::planRunTiming(planInputs(9.50, 9.0)));
 }
 
-// The planned-cruise floor is a floor: a very generous announcement plans the
-// floor speed (never lower) and spends the rest of the time as a deliberate delay,
-// which is the honest way to spend slack rather than asking the drivetrain to
-// travel at a speed it may not move at.
-void test_the_floor_takes_over_and_the_slack_becomes_delay(void) {
-    const ev::RunTimingPlan plan = ev::planRunTiming(planInputs(9.50, 20.0));
+// The planned-cruise floor is a floor: when the announcement asks for a cruise
+// below it, the plan travels at the floor (never lower) and spends the rest of the
+// time as a deliberate delay, which is the honest way to spend slack rather than
+// asking the drivetrain to travel at a speed it may not move at. This is the only
+// regime that plans a delay, so it is the one that must plan a real one.
+//
+// Fixture: 9.50 m, 20.0 s, a 0.60 m/s floor, 0.50 / 1.00 m/s^2 and a 0.20 s
+// reserve. The announcement asks for ~0.4986 m/s, so the floor binds; 0.60 m/s
+// covers the 9.50 m in 16.7333... s, and 19.8 s - 16.7333... s = 3.0666... s is
+// the wait.
+void test_a_floor_limited_plan_spends_its_slack_as_a_positive_delay(void) {
+    const ev::RunTimingPlan plan = ev::planRunTiming(planInputsWithFloor(9.50, 20.0, 0.60));
     TEST_ASSERT_TRUE(plan.valid);
-    TEST_ASSERT_TRUE(plan.plannedCruiseMps >= 0.10);
-    TEST_ASSERT_TRUE(std::fabs(plan.intendedTotalS - 20.0) < 1.0e-6);
+    TEST_ASSERT_TRUE(std::fabs(plan.plannedCruiseMps - 0.60) < 1.0e-12);
+    TEST_ASSERT_TRUE(std::fabs(plan.travelDurationS - 16.7333333333333) < 1.0e-9);
+    // A delay a run could actually spend, not a rounding residual.
+    TEST_ASSERT_TRUE(plan.plannedDelayS > 3.0);
+    TEST_ASSERT_TRUE(std::fabs(plan.plannedDelayS - 3.06666666666667) < 1.0e-9);
+    TEST_ASSERT_TRUE(std::fabs(plan.intendedTotalS - 20.0) < 1.0e-9);
     TEST_ASSERT_TRUE(plan.marginS >= 0.0);
 
     // A floor above the planning ceiling is an inconsistent configuration, not
@@ -127,6 +163,64 @@ void test_the_floor_takes_over_and_the_slack_becomes_delay(void) {
         measured(2.00), measured(0.20), measured(30.0));
     expectRefused(ev::RunTimingPlanStatus::LimitsAreNotUsable,
                   ev::planRunTiming(floorAboveCeiling));
+}
+
+// The floor transition is a step in the plan, not a slope in the rounding. Two
+// announcements of the same fixture differ only in the floor: 0.49 m/s sits below
+// the ~0.4986 m/s the budget asks for, 0.50 m/s sits above it. On the unconstrained
+// side the cruise spends the budget and the delay is exactly zero; on the
+// floor-limited side the plan travels at the floor and waits the difference.
+//
+// This is the pair the old planner answered with a rounding residual: both sides
+// reported a few units in the last place, of a sign the platform chose.
+void test_the_floor_transition_decides_between_zero_and_a_real_delay(void) {
+    const ev::RunTimingPlan unconstrained =
+        ev::planRunTiming(planInputsWithFloor(9.50, 20.0, 0.49));
+    const ev::RunTimingPlan floorLimited = ev::planRunTiming(planInputsWithFloor(9.50, 20.0, 0.50));
+    TEST_ASSERT_TRUE(unconstrained.valid);
+    TEST_ASSERT_TRUE(floorLimited.valid);
+
+    // Above the asked-for speed: no wait at all, exactly.
+    TEST_ASSERT_TRUE(unconstrained.plannedCruiseMps > 0.49);
+    TEST_ASSERT_TRUE(unconstrained.plannedDelayS == 0.0);
+    TEST_ASSERT_TRUE(unconstrained.intendedTotalS <= 20.0);
+
+    // Below it: the floor speed, and the leftover time as a delay. 0.50 m/s covers
+    // 9.50 m in 19.75 s, so 19.8 s leaves 0.05 s.
+    TEST_ASSERT_TRUE(floorLimited.plannedCruiseMps == 0.50);
+    TEST_ASSERT_TRUE(floorLimited.plannedDelayS > 0.0);
+    TEST_ASSERT_TRUE(std::fabs(floorLimited.plannedDelayS - 0.05) < 1.0e-9);
+    TEST_ASSERT_TRUE(std::fabs(floorLimited.intendedTotalS - 20.0) < 1.0e-9);
+}
+
+// The shortest admissible travel is a boundary the planner has to get right in
+// both directions: a Target Time exactly at the triangular profile's duration is
+// planned at that profile's own peak speed, and a hair less is refused. The fixture
+// is chosen so the boundary is exact in binary - 6.0 m at 0.50 / 1.00 m/s^2 takes
+// 6.0 s and peaks at 2.0 m/s - so neither side depends on a rounding residual.
+void test_the_triangular_boundary_is_planned_exactly_and_refused_below_it(void) {
+    const ev::RunTimingPlan plan = ev::planRunTiming(ev::RunTimingPlanInputs(
+        6.0, announced(6.0), measured(3.00), measured(3.00), measured(0.50), measured(1.00),
+        measured(0.10), measured(0.0), measured(30.0)));
+    TEST_ASSERT_TRUE(plan.valid);
+    TEST_ASSERT_TRUE(std::fabs(plan.plannedCruiseMps - 2.0) < 1.0e-12);
+    TEST_ASSERT_TRUE(std::fabs(plan.travelDurationS - 6.0) < 1.0e-12);
+    TEST_ASSERT_TRUE(plan.plannedDelayS == 0.0);
+
+    expectRefused(ev::RunTimingPlanStatus::TargetTimeTooShort,
+                  ev::planRunTiming(ev::RunTimingPlanInputs(
+                      6.0, announced(5.9), measured(3.00), measured(3.00), measured(0.50),
+                      measured(1.00), measured(0.10), measured(0.0), measured(30.0))));
+
+    // A hair of slack above the boundary plans a slower cruise, still with no
+    // delay: its speed is above the floor, so it is unconstrained.
+    const ev::RunTimingPlan above = ev::planRunTiming(ev::RunTimingPlanInputs(
+        6.0, announced(6.1), measured(3.00), measured(3.00), measured(0.50), measured(1.00),
+        measured(0.10), measured(0.0), measured(30.0)));
+    TEST_ASSERT_TRUE(above.valid);
+    TEST_ASSERT_TRUE(above.plannedCruiseMps < 2.0);
+    TEST_ASSERT_TRUE(above.plannedCruiseMps > 1.6);
+    TEST_ASSERT_TRUE(above.plannedDelayS == 0.0);
 }
 
 // A plan that would need an unreasonable wait is refused: the maximum run duration
@@ -377,6 +471,22 @@ void test_plan_inputs_still_require_measured_limits(void) {
         measured(1.00), measured(0.10), measured(0.20), measured(30.0));
     expectRefused(ev::RunTimingPlanStatus::LimitsAreNotUsable,
                   ev::planRunTiming(derivedCeiling));
+
+    // A malformed strategy cruise is not hidden behind a valid safety ceiling. The
+    // plan uses the lower of the two, and taking that minimum before validating the
+    // pair let a NaN or infinite strategy cruise lose the comparison silently - the
+    // plan would then have travelled at the safety ceiling as if the strategy had
+    // asked for it.
+    const ev::RunTimingPlanInputs nanCruiseCeiling(
+        9.50, announced(20.0), measured(std::nan("")), measured(1.20), measured(0.50),
+        measured(1.00), measured(0.10), measured(0.20), measured(30.0));
+    expectRefused(ev::RunTimingPlanStatus::LimitsAreNotUsable,
+                  ev::planRunTiming(nanCruiseCeiling));
+    const ev::RunTimingPlanInputs infiniteCruiseCeiling(
+        9.50, announced(20.0), measured(std::numeric_limits<double>::infinity()), measured(1.20),
+        measured(0.50), measured(1.00), measured(0.10), measured(0.20), measured(30.0));
+    expectRefused(ev::RunTimingPlanStatus::LimitsAreNotUsable,
+                  ev::planRunTiming(infiniteCruiseCeiling));
 }
 
 // The run's delay has one owner - the run's immutable execution plan - and the
@@ -457,7 +567,9 @@ int main(int, char**) {
     RUN_TEST(test_the_planned_travel_is_the_whole_announced_course);
     RUN_TEST(test_a_different_target_time_plans_a_different_cruise);
     RUN_TEST(test_an_impossible_target_time_is_refused);
-    RUN_TEST(test_the_floor_takes_over_and_the_slack_becomes_delay);
+    RUN_TEST(test_a_floor_limited_plan_spends_its_slack_as_a_positive_delay);
+    RUN_TEST(test_the_floor_transition_decides_between_zero_and_a_real_delay);
+    RUN_TEST(test_the_triangular_boundary_is_planned_exactly_and_refused_below_it);
     RUN_TEST(test_a_plan_longer_than_the_maximum_run_duration_is_refused);
     RUN_TEST(test_a_placeholder_limit_refuses_the_plan);
     RUN_TEST(test_the_plan_agrees_with_the_profile_duration);

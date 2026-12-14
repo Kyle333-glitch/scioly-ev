@@ -525,8 +525,11 @@ another's, and none is a run state machine.
     and back) and the measured limits imply - the *slowest* cruise whose estimated
     travel fits the announced time (never above the configured or safety ceiling,
     never below the configured planned-cruise floor) and the slack that would
-    become a deliberate pre-travel delay. It commands nothing on its own. The
-    run's deliberate delay lives in its immutable `ev::RunExecutionPlan`
+    become a deliberate pre-travel delay - which only a floor-limited plan
+    has: an unconstrained cruise spends the budget by construction, so its
+    planned delay is exactly zero and never a rounding residual. It commands
+    nothing on its own. The run's deliberate delay lives in its immutable
+    `ev::RunExecutionPlan`
     (`initialDelayS`, section 7), is handed to
     `CompetitionStateMachine::announceRun()` at the announcement boundary, and is
     spent by the `OptionalDelay` phase - read back through

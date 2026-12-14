@@ -9163,3 +9163,56 @@ unmeasured. No powered test was run.
 native suite passed **918/918** (2:33). `env:distance-test` built with no
 reported warnings at **42,992 B** flash. The other firmware images are unchanged
 by this settings-only edit. No powered test was run.
+
+## D83 - 2026-12-13 - Timing planner cruise/delay determinism across platforms
+
+**Change:** `ev::planRunTiming()` (`lib/evcore/src/MotionProfile.h`) now answers
+"how much deliberate delay?" from the planning regime instead of from the
+arithmetic residual. When the solved cruise is at or above the planned-cruise
+floor the plan travels at that speed, spends the whole travel budget by
+construction and reports `plannedDelayS == 0.0` exactly. When the floor binds the
+plan travels at the floor and reports the time left over (`B - travel`), clamped
+at zero. Three numerical choices in the same function are now stated and
+deliberate: the smaller root of `k*v^2 - B*v + d = 0` is evaluated as
+`2d/(B + sqrt(D))` (no cancellation), feasibility is decided by comparing the
+budget with the triangular profile's own duration `2*sqrt(k*d)` rather than by
+the sign of `D`, and a solved speed a few units in the last place above the
+planning ceiling is held at the ceiling instead of being refused. Both ceilings
+are now validated before the lower one is taken, so a NaN or infinite strategy
+cruise can no longer hide behind a valid safety ceiling. Nothing about arming,
+motor authorization, calibration provenance, fault handling or the
+diagnostic-only status of the model changed.
+
+**Root cause (reproduced, not inferred):**
+`test_a_different_target_time_plans_a_different_cruise` failed on the ARM64
+Chromebook at `test/test_run_timing/test_main.cpp:94`
+(`tight.plannedDelayS == 0.0`). The planner reported the last bits of a solve
+performed for equality as an intentional delay: for 9.50 m of travel, a 1.20 m/s
+ceiling, 0.50 / 1.00 m/s^2 of acceleration / deceleration, a 0.10 m/s floor and
+a 0.20 s reserve it produced cruise 0.4986340327 / 0.9104575870 / 1.0257687232
+m/s at 20 / 12 / 11 s with delays 0 / 0 / 0 for this tree's MinGW build at `-O0`
+and 1.84e-15 / 3.28e-15 / 1.68e-15 at `-O2`, and 1.42e-14 / 5.33e-15 / 0 on the
+Chromebook: the sign and size of the residual depend on the optimizer and the
+platform's `sqrt`. The test asserted `delay > 0` for the 20 s plan and
+`delay == 0` for the 12 s and 11 s plans, so it passed on Windows by luck and
+failed on the Chromebook. The 20 s plan is not floor-limited at all (0.4986 m/s
+is above a 0.10 m/s floor), and the old "floor" test used that same fixture, so
+no test exercised a floor-limited plan.
+
+**Not claimed:** the timing model is still diagnostic and unvalidated
+(`vehicleConfig::kRunTimingModelValidated` is false); its structure and every
+limit it would use remain placeholders. This entry records arithmetic and
+refusals only, not vehicle timing. No physical run was performed, and the
+Chromebook was not available for this change.
+
+**Verification:** `pio test -e native -f test_run_timing` **17/17** (was 15
+cases; the floor fixture is now genuinely floor-limited, plus a floor-transition
+case and an exact triangular-boundary case). The planned delay is exactly 0 for
+every unconstrained plan and 3.06666666666667 s for the 9.50 m / 20 s / 0.60 m/s
+floor fixture under `-O0`, `-O2`, `-O3 -march=pentium4`, `-mfpmath=387`,
+`-ffp-contract=off` and `-ffp-contract=fast`, and the planned cruise is identical
+to 17 digits across those builds. Full native suite **946/946**. All six firmware
+environments built with no reported warnings: `nano_r4` 41,528 B,
+`nano_r4-competition` 81,056 B, `bench` 88,240 B, `bench-watchdog` 87,636 B,
+`standalone-diag` 81,764 B, `distance-test` 46,640 B flash. No powered test was
+run.
