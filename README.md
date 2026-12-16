@@ -100,8 +100,23 @@ vehicle:
     pio test -e native
 
 The `native` environment builds `lib/` and `test/` only; it never compiles the
-Arduino `src/` tree. If no system C/C++ compiler is installed, PlatformIO's
-managed MinGW toolchain is used automatically.
+Arduino `src/` tree. On Windows, if no system C/C++ compiler is installed,
+PlatformIO's managed MinGW toolchain is used automatically. On Linux ARM64
+(ChromeOS Crostini), the system GCC/G++ is used through the generated local
+overlay; see `docs/chromebook.md`.
+
+## Chromebook (Linux ARM64) development
+
+Windows needs no extra setup or command change. On the school Chromebook,
+run `bash scripts/setup-chromebook.sh` once from the repository root. It
+validates the Linux ARM64 environment, reuses the Arduino ARM64-hosted
+compiler as the pinned PlatformIO toolchain package, generates a gitignored
+`platformio.local.ini` from the canonical `platformio.ini`, and installs an
+idempotent `pio`/`platformio` wrapper and PATH integration. Ordinary `pio run`
+and `pio test -e native` commands then work without venv activation or `-c`.
+See `docs/chromebook.md` for fresh installation, migration from the old
+`~/ev-chromebook.ini` workaround, USB/DFU troubleshooting, recovery, and
+uninstallation.
 
 Host tests prove logic only. They are never a substitute for testing on the
 real vehicle.
